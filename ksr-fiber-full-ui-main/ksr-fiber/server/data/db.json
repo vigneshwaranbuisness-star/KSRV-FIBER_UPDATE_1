@@ -1,0 +1,595 @@
+{
+  "admins": [
+    {
+      "id": "ADM-001",
+      "username": "ksr.owner",
+      "name": "Suresh Rajan",
+      "role": "owner",
+      "status": "Active"
+    }
+  ],
+  "employees": [
+    {
+      "id": "EMP-001",
+      "username": "emp.arun",
+      "name": "Arun Kumar",
+      "zone": "Anna Nagar",
+      "mobile": "98400 10001",
+      "coll": 114757,
+      "status": "Active",
+      "createdAt": "2026-11-01T09:00:00.000Z",
+      "lastLoginAt": "2026-12-05T11:42:54.954Z",
+      "lastLogoutAt": "2026-12-05T11:43:59.332Z",
+      "lastSeenAt": "2026-12-05T11:43:59.332Z",
+      "lastActivityAt": "2026-12-05T11:43:57.166Z",
+      "lastActivityLabel": "Logged out",
+      "totalLoginSessions": 1,
+      "loginBlockedUntil": null,
+      "blockedReason": "",
+      "lastDevice": "Desktop (Windows)",
+      "lastBrowser": "Google Chrome"
+    },
+    {
+      "id": "EMP-002",
+      "username": "emp.prakash",
+      "name": "Prakash V.",
+      "zone": "Velachery",
+      "mobile": "98400 10002",
+      "coll": 96200,
+      "status": "Active",
+      "createdAt": "2026-11-01T09:00:00.000Z",
+      "lastLoginAt": null,
+      "lastLogoutAt": null,
+      "lastSeenAt": null,
+      "lastActivityAt": null,
+      "lastActivityLabel": "—",
+      "totalLoginSessions": 0,
+      "loginBlockedUntil": null,
+      "blockedReason": "",
+      "lastDevice": "",
+      "lastBrowser": ""
+    },
+    {
+      "id": "EMP-003",
+      "username": "emp.deepak",
+      "name": "Deepak M.",
+      "zone": "Tambaram",
+      "mobile": "98400 10003",
+      "coll": 81400,
+      "status": "Active",
+      "createdAt": "2026-11-01T09:00:00.000Z",
+      "lastLoginAt": null,
+      "lastLogoutAt": null,
+      "lastSeenAt": null,
+      "lastActivityAt": null,
+      "lastActivityLabel": "—",
+      "totalLoginSessions": 0,
+      "loginBlockedUntil": null,
+      "blockedReason": "",
+      "lastDevice": "",
+      "lastBrowser": ""
+    },
+    {
+      "id": "EMP-004",
+      "username": "emp.naveen",
+      "name": "Naveen R.",
+      "zone": "Porur",
+      "mobile": "98400 10004",
+      "coll": 68900,
+      "status": "Suspended",
+      "createdAt": "2026-11-01T09:00:00.000Z",
+      "lastLoginAt": null,
+      "lastLogoutAt": null,
+      "lastSeenAt": null,
+      "lastActivityAt": null,
+      "lastActivityLabel": "—",
+      "totalLoginSessions": 0,
+      "loginBlockedUntil": null,
+      "blockedReason": "",
+      "lastDevice": "",
+      "lastBrowser": ""
+    }
+  ],
+  "clients": [
+    {
+      "crf": "CRF-2026-0412",
+      "name": "Karthik Subramanian",
+      "mobile": "98400 11223",
+      "stb": "STB-7781-A2",
+      "plan": "HD Family Pack",
+      "status": "Active",
+      "due": 0,
+      "dueDate": "2026-12-10",
+      "email": "",
+      "address": "Y7Y8U9w",
+      "boxNumber": "STB-7781-A2",
+      "monthlyAmount": 499
+    },
+    {
+      "crf": "CRF-2026-0389",
+      "name": "Meenakshi Sundaram",
+      "mobile": "98410 44556",
+      "stb": "STB-7745-C9",
+      "plan": "South Silver SD",
+      "status": "Active",
+      "due": 299,
+      "dueDate": "2026-12-06",
+      "email": "",
+      "address": "",
+      "boxNumber": "STB-7745-C9",
+      "monthlyAmount": 299
+    },
+    {
+      "crf": "CRF-2026-0274",
+      "name": "Vigneshwaran K.",
+      "mobile": "99620 77889",
+      "stb": "STB-7102-B4",
+      "plan": "Sports & Cinema HD",
+      "status": "Inactive",
+      "due": 650,
+      "dueDate": "2026-12-04",
+      "email": "",
+      "address": "",
+      "boxNumber": "STB-7102-B4",
+      "monthlyAmount": 650
+    },
+    {
+      "crf": "CRF-2026-0198",
+      "name": "Lakshmi Narayanan",
+      "mobile": "90030 12345",
+      "stb": "STB-6620-D1",
+      "plan": "South Silver SD",
+      "status": "Suspended",
+      "due": 897,
+      "dueDate": "2026-11-26",
+      "email": "",
+      "address": "",
+      "boxNumber": "STB-6620-D1",
+      "monthlyAmount": 299
+    },
+    {
+      "crf": "552352525255555555",
+      "name": "vicky",
+      "mobile": "9367720663",
+      "email": "",
+      "stb": "123445677",
+      "plan": "HD Family Pack",
+      "status": "Active",
+      "due": 0,
+      "dueDate": "2026-12-10",
+      "address": "",
+      "boxNumber": "123445677",
+      "monthlyAmount": 499
+    }
+  ],
+  "plans": [
+    {
+      "name": "HD Family Pack",
+      "price": 499,
+      "validity": "30 Days",
+      "desc": "All HD family and entertainment channels"
+    },
+    {
+      "name": "South Silver SD",
+      "price": 299,
+      "validity": "30 Days",
+      "desc": "Popular South Indian SD channels"
+    },
+    {
+      "name": "Sports & Cinema HD",
+      "price": 650,
+      "validity": "30 Days",
+      "desc": "Sports and movie channels in HD"
+    }
+  ],
+  "payments": [
+    {
+      "inv": "INV-2026-1110",
+      "receiptNumber": "RCP-2026-0005",
+      "crf": "CRF-2026-0412",
+      "name": "Karthik Subramanian",
+      "boxNumber": "STB-7781-A2",
+      "stb": "STB-7781-A2",
+      "plan": "HD Family Pack",
+      "date": "05 Dec 2026",
+      "isoDate": "2026-12-05",
+      "billingMonth": "December 2026",
+      "method": "UPI",
+      "transactionId": "456753475365",
+      "billedAmount": 235,
+      "paid": 235,
+      "bal": 0,
+      "status": "Paid",
+      "verificationStatus": "Verified",
+      "collectedByEmployeeId": "EMP-001",
+      "verifiedBy": "Suresh Rajan",
+      "verifiedAt": "2026-12-05T11:50:05.310Z",
+      "notes": "—"
+    },
+    {
+      "inv": "INV-2026-1109",
+      "receiptNumber": "RCP-2026-0004",
+      "crf": "CRF-2026-0412",
+      "name": "Karthik Subramanian",
+      "stb": "STB-7781-A2",
+      "plan": "HD Family Pack",
+      "date": "05 Dec 2026",
+      "isoDate": "2026-12-05",
+      "billingMonth": "December 2026",
+      "method": "UPI",
+      "transactionId": "",
+      "billedAmount": 22,
+      "paid": 22,
+      "bal": 0,
+      "status": "Paid",
+      "verificationStatus": "Verified",
+      "collectedByEmployeeId": "EMP-001",
+      "verifiedBy": "Suresh Rajan",
+      "verifiedAt": "2026-12-05T08:14:38.854Z",
+      "notes": "—",
+      "boxNumber": "STB-7781-A2"
+    },
+    {
+      "inv": "INV-2026-1108",
+      "crf": "CRF-2026-0412",
+      "name": "Karthik Subramanian",
+      "date": "02 Nov 2026",
+      "method": "UPI",
+      "paid": 499,
+      "bal": 0,
+      "status": "Paid",
+      "stb": "STB-7781-A2",
+      "plan": "HD Family Pack",
+      "isoDate": "2026-11-01",
+      "billingMonth": "November 2026",
+      "billedAmount": 499,
+      "transactionId": "",
+      "verificationStatus": "Verified",
+      "receiptNumber": "RCP-2026-0001",
+      "collectedByEmployeeId": "EMP-001",
+      "verifiedBy": "Suresh Rajan",
+      "verifiedAt": "2026-11-01T10:00:00.000Z",
+      "boxNumber": "STB-7781-A2"
+    },
+    {
+      "inv": "INV-2026-1107",
+      "crf": "CRF-2026-0389",
+      "name": "Meenakshi Sundaram",
+      "date": "01 Nov 2026",
+      "method": "Cash",
+      "paid": 150,
+      "bal": 149,
+      "status": "Partial",
+      "stb": "STB-7745-C9",
+      "plan": "South Silver SD",
+      "isoDate": "2026-10-31",
+      "billingMonth": "October 2026",
+      "billedAmount": 299,
+      "transactionId": "",
+      "verificationStatus": "Verified",
+      "receiptNumber": "RCP-2026-0002",
+      "collectedByEmployeeId": "EMP-002",
+      "verifiedBy": "Suresh Rajan",
+      "verifiedAt": "2026-10-31T10:00:00.000Z",
+      "boxNumber": "STB-7745-C9"
+    },
+    {
+      "inv": "INV-2026-1106",
+      "crf": "CRF-2026-0274",
+      "name": "Vigneshwaran K.",
+      "date": "30 Oct 2026",
+      "method": "QR",
+      "paid": 650,
+      "bal": 0,
+      "status": "Paid",
+      "stb": "STB-7102-B4",
+      "plan": "Sports & Cinema HD",
+      "isoDate": "2026-10-29",
+      "billingMonth": "October 2026",
+      "billedAmount": 650,
+      "transactionId": "",
+      "verificationStatus": "Verified",
+      "receiptNumber": "RCP-2026-0003",
+      "collectedByEmployeeId": "EMP-003",
+      "verifiedBy": "Suresh Rajan",
+      "verifiedAt": "2026-10-29T10:00:00.000Z",
+      "boxNumber": "STB-7102-B4"
+    }
+  ],
+  "complaints": [
+    {
+      "id": "CMP-1041",
+      "client": "Karthik Subramanian",
+      "crf": "CRF-2026-0412",
+      "type": "No Signal",
+      "desc": "Channels not coming since morning",
+      "to": "Arun Kumar",
+      "status": "Open"
+    },
+    {
+      "id": "CMP-1039",
+      "client": "Meenakshi Sundaram",
+      "crf": "CRF-2026-0389",
+      "type": "Set-top Box",
+      "desc": "Remote not working",
+      "to": "Prakash V.",
+      "status": "In Progress"
+    },
+    {
+      "id": "CMP-1030",
+      "client": "Vigneshwaran K.",
+      "crf": "CRF-2026-0274",
+      "type": "Billing",
+      "desc": "Wrong amount in invoice",
+      "to": "Deepak M.",
+      "status": "Resolved"
+    }
+  ],
+  "employeeClientAssignments": [
+    {
+      "assignmentId": "ASG-0001",
+      "employeeId": "EMP-001",
+      "clientId": "CRF-2026-0412",
+      "assignedByAdminId": "ADM-001",
+      "assignedAt": "2026-11-01T09:00:00.000Z",
+      "updatedAt": "2026-11-01T09:00:00.000Z",
+      "status": "Active"
+    },
+    {
+      "assignmentId": "ASG-0002",
+      "employeeId": "EMP-002",
+      "clientId": "CRF-2026-0389",
+      "assignedByAdminId": "ADM-001",
+      "assignedAt": "2026-11-01T09:00:00.000Z",
+      "updatedAt": "2026-11-01T09:00:00.000Z",
+      "status": "Active"
+    },
+    {
+      "assignmentId": "ASG-0003",
+      "employeeId": "EMP-003",
+      "clientId": "CRF-2026-0274",
+      "assignedByAdminId": "ADM-001",
+      "assignedAt": "2026-11-01T09:00:00.000Z",
+      "updatedAt": "2026-11-01T09:00:00.000Z",
+      "status": "Active"
+    },
+    {
+      "assignmentId": "ASG-0004",
+      "employeeId": "EMP-004",
+      "clientId": "CRF-2026-0198",
+      "assignedByAdminId": "ADM-001",
+      "assignedAt": "2026-11-01T09:00:00.000Z",
+      "updatedAt": "2026-11-01T09:00:00.000Z",
+      "status": "Active"
+    }
+  ],
+  "auditLogs": [
+    {
+      "logId": "AUD-0006",
+      "action": "VERIFY_PAYMENT_APPROVED",
+      "actorId": "ADM-001",
+      "actorRole": "owner",
+      "actorName": "Suresh Rajan",
+      "employeeId": "EMP-001",
+      "clientIds": [
+        "CRF-2026-0412"
+      ],
+      "details": "Verified INV-2026-1110 (₹235) — Issued receipt RCP-2026-0005",
+      "status": "Allowed",
+      "timestamp": "2026-12-05T11:50:05.310Z"
+    },
+    {
+      "logId": "AUD-0005",
+      "action": "EMPLOYEE_LOGOUT",
+      "actorId": "EMP-001",
+      "actorRole": "employee",
+      "actorName": "Arun Kumar",
+      "employeeId": "EMP-001",
+      "clientIds": [],
+      "details": "Arun Kumar (EMP-001) logged out (1 session closed)",
+      "status": "Allowed",
+      "timestamp": "2026-12-05T11:43:59.333Z"
+    },
+    {
+      "logId": "AUD-0004",
+      "action": "EMPLOYEE_LOGIN",
+      "actorId": "EMP-001",
+      "actorRole": "employee",
+      "actorName": "Arun Kumar",
+      "employeeId": "EMP-001",
+      "clientIds": [],
+      "details": "Arun Kumar (EMP-001) signed in from Google Chrome on Windows",
+      "status": "Allowed",
+      "timestamp": "2026-12-05T11:42:54.955Z"
+    },
+    {
+      "logId": "AUD-0003",
+      "action": "DELETE_CLIENT_DESCRIPTION",
+      "actorId": "ADM-001",
+      "actorRole": "owner",
+      "actorName": "Suresh Rajan",
+      "employeeId": null,
+      "clientIds": [
+        "CRF-2026-0412"
+      ],
+      "details": "Cleared internal admin description for Karthik Subramanian (CRF-2026-0412)",
+      "status": "Allowed",
+      "timestamp": "2026-12-05T11:39:20.731Z"
+    },
+    {
+      "logId": "AUD-0002",
+      "action": "VERIFY_PAYMENT_APPROVED",
+      "actorId": "ADM-001",
+      "actorRole": "owner",
+      "actorName": "Suresh Rajan",
+      "employeeId": "EMP-001",
+      "clientIds": [
+        "CRF-2026-0412"
+      ],
+      "details": "Verified INV-2026-1109 (₹22) — Issued receipt RCP-2026-0004",
+      "status": "Allowed",
+      "timestamp": "2026-12-05T08:14:38.854Z"
+    },
+    {
+      "logId": "AUD-0001",
+      "action": "INITIAL_ASSIGNMENT_SEED",
+      "actorId": "ADM-001",
+      "actorRole": "owner",
+      "actorName": "Suresh Rajan",
+      "employeeId": "ALL",
+      "clientIds": [
+        "CRF-2026-0412",
+        "CRF-2026-0389",
+        "CRF-2026-0274",
+        "CRF-2026-0198"
+      ],
+      "details": "Initialized employee-wise client access assignments",
+      "status": "Allowed",
+      "timestamp": "2026-11-01T09:00:00.000Z"
+    }
+  ],
+  "expenses": [],
+  "reminderSettings": {
+    "schedules": {
+      "daysBefore7": true,
+      "daysBefore3": true,
+      "daysBefore1": true,
+      "onDueDate": true,
+      "afterDueEnabled": true,
+      "afterDueDays": [
+        3,
+        7
+      ]
+    },
+    "channels": {
+      "whatsapp": {
+        "enabled": false,
+        "provider": "WhatsApp Cloud API",
+        "webhookUrl": "",
+        "accountLabel": "",
+        "hasCredentials": false
+      },
+      "sms": {
+        "enabled": false,
+        "provider": "SMS Gateway (HTTP / DLT)",
+        "webhookUrl": "",
+        "senderId": "",
+        "hasCredentials": false
+      },
+      "email": {
+        "enabled": false,
+        "provider": "Email Gateway (SMTP / HTTP)",
+        "webhookUrl": "",
+        "fromEmail": "",
+        "hasCredentials": false
+      }
+    },
+    "templates": {
+      "upcoming": "Dear {{name}} ({{crf}}), your KSR FIBER {{plan}} bill of ₹{{amount}} is due on {{dueDate}}. Please pay on time to avoid service interruption.",
+      "dueToday": "Reminder: Dear {{name}} ({{crf}}), your KSR FIBER {{plan}} bill of ₹{{amount}} is due today ({{dueDate}}).",
+      "overdue": "Overdue Notice: Dear {{name}} ({{crf}}), your KSR FIBER {{plan}} bill of ₹{{amount}} was due on {{dueDate}}. Please settle your dues at the earliest."
+    },
+    "updatedAt": "2026-12-03T15:08:10.360Z",
+    "updatedBy": "ADM-001"
+  },
+  "reminderLogs": [],
+  "clientNotes": [],
+  "dueAdjustments": [],
+  "employeeSessions": [
+    {
+      "sessionId": "SES-0001",
+      "employeeId": "EMP-001",
+      "employeeName": "Arun Kumar",
+      "username": "emp.arun",
+      "loginAt": "2026-12-05T11:42:54.954Z",
+      "lastActivityAt": "2026-12-05T11:43:57.166Z",
+      "lastHeartbeatAt": "2026-12-05T11:43:57.166Z",
+      "lastActivityLabel": "Logged out",
+      "logoutAt": "2026-12-05T11:43:59.332Z",
+      "expiresAt": "2026-12-05T19:42:54.954Z",
+      "status": "LoggedOut",
+      "revokedBy": null,
+      "revokedReason": null,
+      "device": "Desktop",
+      "browser": "Google Chrome",
+      "os": "Windows",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+      "ipAddress": "::1"
+    }
+  ],
+  "employeeNotifications": [
+    {
+      "notificationId": "ENOT-0006",
+      "type": "INACTIVE_7_DAYS",
+      "severity": "danger",
+      "employeeId": "EMP-003",
+      "employeeName": "Deepak M.",
+      "title": "Deepak M. inactive for 34 days",
+      "message": "No recorded system activity or collection activity in the past 34 days.",
+      "dedupeKey": "INACTIVE_7_DAYS::EMP-003::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    },
+    {
+      "notificationId": "ENOT-0005",
+      "type": "NO_LOGIN_2_DAYS",
+      "severity": "warning",
+      "employeeId": "EMP-003",
+      "employeeName": "Deepak M.",
+      "title": "Deepak M. has not logged in for 34 days",
+      "message": "No login recorded in the last 2+ days.",
+      "dedupeKey": "NO_LOGIN_2_DAYS::EMP-003::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    },
+    {
+      "notificationId": "ENOT-0004",
+      "type": "INACTIVE_7_DAYS",
+      "severity": "danger",
+      "employeeId": "EMP-002",
+      "employeeName": "Prakash V.",
+      "title": "Prakash V. inactive for 34 days",
+      "message": "No recorded system activity or collection activity in the past 34 days.",
+      "dedupeKey": "INACTIVE_7_DAYS::EMP-002::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    },
+    {
+      "notificationId": "ENOT-0003",
+      "type": "NO_LOGIN_2_DAYS",
+      "severity": "warning",
+      "employeeId": "EMP-002",
+      "employeeName": "Prakash V.",
+      "title": "Prakash V. has not logged in for 34 days",
+      "message": "No login recorded in the last 2+ days.",
+      "dedupeKey": "NO_LOGIN_2_DAYS::EMP-002::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    },
+    {
+      "notificationId": "ENOT-0002",
+      "type": "INACTIVE_7_DAYS",
+      "severity": "danger",
+      "employeeId": "EMP-001",
+      "employeeName": "Arun Kumar",
+      "title": "Arun Kumar inactive for 34 days",
+      "message": "No recorded system activity or collection activity in the past 34 days.",
+      "dedupeKey": "INACTIVE_7_DAYS::EMP-001::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    },
+    {
+      "notificationId": "ENOT-0001",
+      "type": "NO_LOGIN_2_DAYS",
+      "severity": "warning",
+      "employeeId": "EMP-001",
+      "employeeName": "Arun Kumar",
+      "title": "Arun Kumar has not logged in for 34 days",
+      "message": "No login recorded in the last 2+ days.",
+      "dedupeKey": "NO_LOGIN_2_DAYS::EMP-001::2026-12-05",
+      "read": false,
+      "createdAt": "2026-12-05T11:33:36.017Z"
+    }
+  ],
+  "paymentQr": null
+}

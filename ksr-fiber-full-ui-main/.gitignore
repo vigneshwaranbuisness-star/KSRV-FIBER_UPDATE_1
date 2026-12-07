@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/server/data/.secret
+**/server/data/login-rate-limits.json
+**/server/data/.password-migration-backed-up
+**/server/data/*.bak-*
+**/server/data/db.json.bak*
+*.pem
+*.key
+credentials.json
