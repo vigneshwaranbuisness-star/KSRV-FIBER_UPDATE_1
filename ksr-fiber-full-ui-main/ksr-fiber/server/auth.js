@@ -228,6 +228,7 @@ export function toAuthUser(account, extras = {}) {
     role: account.role,
     status: account.status,
     passwordInitialized: account.passwordInitialized,
+    sessionId: account.sessionId,
     ...extras,
   })
 }

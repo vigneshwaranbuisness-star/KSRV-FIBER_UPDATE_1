@@ -1359,7 +1359,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
     const empId = user.role === 'employee' ? user.employeeId : url.searchParams.get('employeeId') || db.employees[0]?.id
-    const todayStr = getTodayIso()
+    const todayStr = url.searchParams.get('today') || url.searchParams.get('date') || getTodayIso()
     const perf = getEmployeePerformanceReport(db, { employeeId: empId, todayStr }).employees[0]
     const assignedIds = getAssignedClientIds(db, empId)
     const assignedClients = db.clients
@@ -1583,6 +1583,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         from: url.searchParams.get('from') || undefined,
         to: url.searchParams.get('to') || undefined,
         employeeId: url.searchParams.get('employeeId') || '',
+        todayStr: url.searchParams.get('today') || url.searchParams.get('date') || undefined,
       })
       sendJson(res, 200, report)
       return true

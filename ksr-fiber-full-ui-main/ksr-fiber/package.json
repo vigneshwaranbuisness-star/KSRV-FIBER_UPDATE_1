@@ -12,6 +12,7 @@
     "setup:admin-password": "node server/scripts/setup-admin-password.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.453.0",

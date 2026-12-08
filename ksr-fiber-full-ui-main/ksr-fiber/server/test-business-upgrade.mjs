@@ -82,13 +82,15 @@ test('Daily Collection, Verification Receipts, Due Reminders, Employee Performan
   assert.equal(dailyAfterCash.data.summary.customersPaid, 2)
 
   // 5. Employee Performance reflects real DB totals & Employee sees only own dashboard
-  const perfRes = await callApi(dbPath, { url: '/api/admin/reports/employee-performance', token: ownerToken })
+  // Use a deterministic "today" so the test is stable regardless of the actual current date.
+  const reportToday = '2026-12-03'
+  const perfRes = await callApi(dbPath, { url: `/api/admin/reports/employee-performance?today=${reportToday}`, token: ownerToken })
   assert.equal(perfRes.status, 200)
   const emp1Perf = perfRes.data.employees.find((e) => e.employeeId === 'EMP-001')
   assert.equal(emp1Perf.todayCollection, 499)
   assert.equal(emp1Perf.totalCollections, 998) // 499 Nov + 499 Dec
 
-  const arunDash = await callApi(dbPath, { url: '/api/employee/dashboard', token: arunToken })
+  const arunDash = await callApi(dbPath, { url: `/api/employee/dashboard?today=${reportToday}`, token: arunToken })
   assert.equal(arunDash.status, 200)
   assert.equal(arunDash.data.stats.todayCollection, 499)
 

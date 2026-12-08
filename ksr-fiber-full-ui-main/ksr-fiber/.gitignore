@@ -8,6 +8,7 @@ server/data/login-rate-limits.json
 server/data/.password-migration-backed-up
 server/data/*.bak-*
 server/data/db.json.bak*
+server/data-backups/
 *.pem
 *.key
 credentials.json
