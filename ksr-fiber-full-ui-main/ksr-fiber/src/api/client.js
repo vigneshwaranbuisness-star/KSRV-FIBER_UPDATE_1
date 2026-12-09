@@ -18,11 +18,12 @@ export function writeStoredSession(session) {
   }
 }
 
-export async function apiFetch(path, { method = 'GET', body, token } = {}) {
+export async function apiFetch(path, { method = 'GET', body, token, idempotencyKey, headers: extraHeaders } = {}) {
   const activeToken = token ?? readStoredSession()?.token
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
-  const headers = isFormData ? {} : { 'Content-Type': 'application/json' }
+  const headers = { ...(isFormData ? {} : { 'Content-Type': 'application/json' }), ...(extraHeaders || {}) }
   if (activeToken) headers.Authorization = `Bearer ${activeToken}`
+  if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey)
 
   const res = await fetch(path, {
     method,

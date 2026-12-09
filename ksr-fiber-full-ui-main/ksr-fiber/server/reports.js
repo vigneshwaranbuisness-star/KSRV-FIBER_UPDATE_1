@@ -1,4 +1,4 @@
-import { getTodayIso } from './db.js'
+import { getTodayIso } from './runtimeDb.js'
 import { getAssignedClientIds, sanitizeClientFields } from './accessControl.js'
 
 function shiftDays(isoDate, deltaDays) {
@@ -208,15 +208,19 @@ export function getEmployeePerformanceReport(db, { from, to, employeeId = '', to
   }
 }
 
+function isActiveExpenseRecord(expense) {
+  return expense?.status !== 'Voided'
+}
+
 export function getProfitLossReport(db, { month = getTodayIso().slice(0, 7) } = {}) {
   const verified = getVerifiedPayments(db)
-  const expenses = db.expenses || []
+  const activeExpenses = (db.expenses || []).filter(isActiveExpenseRecord)
 
   const totalVerifiedRevenue = verified.reduce((s, p) => s + Number(p.paid || 0), 0)
   const totalBilledRevenue = (db.payments || [])
     .filter((p) => p.verificationStatus !== 'Rejected')
     .reduce((s, p) => s + Number(p.billedAmount ?? (Number(p.paid || 0) + Number(p.bal || 0))), 0)
-  const totalExpenses = expenses.reduce((s, e) => s + Number(e.amount || 0), 0)
+  const totalExpenses = activeExpenses.reduce((s, e) => s + Number(e.amount || 0), 0)
   const netOperatingBalance = totalVerifiedRevenue - totalExpenses
 
   const monthlyVerified = verified.filter((p) => String(p.isoDate || '').startsWith(month))
@@ -224,12 +228,12 @@ export function getProfitLossReport(db, { month = getTodayIso().slice(0, 7) } = 
   const monthlyBilledRevenue = (db.payments || [])
     .filter((p) => p.verificationStatus !== 'Rejected' && String(p.isoDate || '').startsWith(month))
     .reduce((s, p) => s + Number(p.billedAmount ?? (Number(p.paid || 0) + Number(p.bal || 0))), 0)
-  const monthlyExpensesList = expenses.filter((e) => String(e.date || '').startsWith(month))
+  const monthlyExpensesList = activeExpenses.filter((e) => String(e.date || '').startsWith(month))
   const monthlyExpenses = monthlyExpensesList.reduce((s, e) => s + Number(e.amount || 0), 0)
   const monthlyNetOperatingBalance = monthlyVerifiedRevenue - monthlyExpenses
 
   const byCategoryMap = new Map()
-  for (const e of expenses) {
+  for (const e of activeExpenses) {
     byCategoryMap.set(e.category, (byCategoryMap.get(e.category) || 0) + Number(e.amount || 0))
   }
   const categoryBreakdown = [...byCategoryMap.entries()].map(([category, amount]) => ({ category, amount }))

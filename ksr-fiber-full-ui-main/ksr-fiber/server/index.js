@@ -1,10 +1,11 @@
-import http from 'node:http'
-import { ensureDb } from './db.js'
+﻿import http from 'node:http'
+import { getRuntimeDataStore } from './store/index.js'
 import { handleApiRequest } from './api.js'
 import { startReminderScheduler } from './reminderScheduler.js'
 
 const PORT = Number(process.env.PORT || 3001)
-ensureDb()
+const store = getRuntimeDataStore()
+await store.ensureDb()
 startReminderScheduler()
 
 const server = http.createServer(async (req, res) => {

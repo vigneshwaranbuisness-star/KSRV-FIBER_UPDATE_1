@@ -74,7 +74,7 @@ test('Authentication security: passwords, exact lookup, suspensions, tokens, rat
   // 12-14. Suspended accounts
   const susAdminDb = createTempDbPath()
   await seedTestPasswords(susAdminDb)
-  mutateDb((db) => {
+  await mutateDb((db) => {
     db.admins[0].status = 'Suspended'
   }, susAdminDb)
   const susAdmin = await loginAs(susAdminDb, 'ksr.owner', TEST_PASSWORDS.owner)
@@ -91,14 +91,14 @@ test('Authentication security: passwords, exact lookup, suspensions, tokens, rat
   assert.equal(susClient.status, 403)
 
   // 15-16. Employee login blocking + session/logout
-  mutateDb((db) => {
+  await mutateDb((db) => {
     const emp = db.employees.find((e) => e.username === 'emp.arun')
     emp.loginBlockedUntil = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     emp.blockedReason = 'Test block'
   }, dbPath)
   const blocked = await loginAs(dbPath, 'emp.arun', TEST_PASSWORDS.employee)
   assert.equal(blocked.status, 403)
-  mutateDb((db) => {
+  await mutateDb((db) => {
     const emp = db.employees.find((e) => e.username === 'emp.arun')
     emp.loginBlockedUntil = null
     emp.blockedReason = ''
@@ -164,7 +164,7 @@ test('Authentication security: passwords, exact lookup, suspensions, tokens, rat
   assert.equal(tokenCreate.status, 200)
   assert.ok(tokenCreate.data.setupToken)
 
-  mutateDb((db) => {
+  await mutateDb((db) => {
     const emp = db.employees.find((e) => e.id === 'EMP-002')
     emp.passwordSetupExpiresAt = new Date(Date.now() - 1000).toISOString()
   }, dbPath)

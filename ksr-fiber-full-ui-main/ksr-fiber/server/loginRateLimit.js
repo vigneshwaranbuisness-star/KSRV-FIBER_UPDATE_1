@@ -10,6 +10,30 @@ const MAX_FAILURES_BEFORE_LOCK = 5
 const BASE_LOCK_MS = 60 * 1000
 const MAX_LOCK_MS = 15 * 60 * 1000
 
+// Per-store-path async serialization queue (single-process). Prevents lost updates
+// to the JSON rate-limit store under concurrent login attempts.
+const rateLimitQueues = new Map()
+
+function getRateLimitQueueKey(storePath) {
+  return path.resolve(storePath)
+}
+
+async function withRateLimitLock(storePath, fn) {
+  const key = getRateLimitQueueKey(storePath)
+  const previous = rateLimitQueues.get(key) || Promise.resolve()
+  let release
+  const current = new Promise((resolve) => { release = resolve })
+  const tail = previous.then(() => current)
+  rateLimitQueues.set(key, tail)
+  await previous.catch(() => {})
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (rateLimitQueues.get(key) === tail) rateLimitQueues.delete(key)
+  }
+}
+
 function resolveStorePath(customPath) {
   if (customPath) return customPath
   if (process.env.KSR_LOGIN_RATE_LIMIT_PATH) return process.env.KSR_LOGIN_RATE_LIMIT_PATH
@@ -41,8 +65,13 @@ function writeStore(store, storePath) {
   try {
     fs.renameSync(tmp, storePath)
   } catch {
-    fs.writeFileSync(storePath, JSON.stringify(store, null, 2), 'utf8')
-    if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+    try {
+      fs.writeFileSync(storePath, JSON.stringify(store, null, 2), 'utf8')
+    } finally {
+      if (fs.existsSync(tmp)) {
+        try { fs.unlinkSync(tmp) } catch {}
+      }
+    }
   }
 }
 
@@ -103,54 +132,58 @@ export function checkLoginRateLimit(req, username, { storePath, nowMs = Date.now
   }
 }
 
-export function recordLoginFailure(req, username, { storePath, nowMs = Date.now() } = {}) {
+export async function recordLoginFailure(req, username, { storePath, nowMs = Date.now() } = {}) {
   const resolved = resolveStorePath(storePath)
-  const store = readStore(resolved)
-  const accountKey = normalizeKey(username)
-  const ipKey = normalizeKey(getClientIp(req))
-  const nowIso = new Date(nowMs).toISOString()
+  return withRateLimitLock(resolved, async () => {
+    const store = readStore(resolved)
+    const accountKey = normalizeKey(username)
+    const ipKey = normalizeKey(getClientIp(req))
+    const nowIso = new Date(nowMs).toISOString()
 
-  const bump = (bucket, key) => {
-    const prev = pruneEntry(store[bucket][key], nowMs) || { failCount: 0, lockedUntil: null }
-    const failCount = Number(prev.failCount || 0) + 1
-    const lockMs = lockDurationMs(failCount)
-    store[bucket][key] = {
-      failCount,
-      lastFailedAt: nowIso,
-      lockedUntil: lockMs > 0 ? new Date(nowMs + lockMs).toISOString() : null,
+    const bump = (bucket, key) => {
+      const prev = pruneEntry(store[bucket][key], nowMs) || { failCount: 0, lockedUntil: null }
+      const failCount = Number(prev.failCount || 0) + 1
+      const lockMs = lockDurationMs(failCount)
+      store[bucket][key] = {
+        failCount,
+        lastFailedAt: nowIso,
+        lockedUntil: lockMs > 0 ? new Date(nowMs + lockMs).toISOString() : null,
+      }
+      return store[bucket][key]
     }
-    return store[bucket][key]
-  }
 
-  const accountEntry = bump('accounts', accountKey)
-  const ipEntry = bump('ips', ipKey)
-  writeStore(store, resolved)
+    const accountEntry = bump('accounts', accountKey)
+    const ipEntry = bump('ips', ipKey)
+    writeStore(store, resolved)
 
-  const newlyLocked = Boolean(accountEntry.lockedUntil) || Boolean(ipEntry.lockedUntil)
-  return {
-    newlyLocked,
-    accountEntry,
-    ipEntry,
-    storePath: resolved,
-  }
+    const newlyLocked = Boolean(accountEntry.lockedUntil) || Boolean(ipEntry.lockedUntil)
+    return {
+      newlyLocked,
+      accountEntry,
+      ipEntry,
+      storePath: resolved,
+    }
+  })
 }
 
-export function clearLoginRateLimit(req, username, { storePath } = {}) {
+export async function clearLoginRateLimit(req, username, { storePath } = {}) {
   const resolved = resolveStorePath(storePath)
-  const store = readStore(resolved)
-  const accountKey = normalizeKey(username)
-  const ipKey = normalizeKey(getClientIp(req))
-  let changed = false
-  if (store.accounts[accountKey]) {
-    delete store.accounts[accountKey]
-    changed = true
-  }
-  // Only clear IP bucket when it is not heavily abused across many accounts
-  if (store.ips[ipKey] && Number(store.ips[ipKey].failCount || 0) < MAX_FAILURES_BEFORE_LOCK * 2) {
-    delete store.ips[ipKey]
-    changed = true
-  }
-  if (changed) writeStore(store, resolved)
+  return withRateLimitLock(resolved, async () => {
+    const store = readStore(resolved)
+    const accountKey = normalizeKey(username)
+    const ipKey = normalizeKey(getClientIp(req))
+    let changed = false
+    if (store.accounts[accountKey]) {
+      delete store.accounts[accountKey]
+      changed = true
+    }
+    // Only clear IP bucket when it is not heavily abused across many accounts
+    if (store.ips[ipKey] && Number(store.ips[ipKey].failCount || 0) < MAX_FAILURES_BEFORE_LOCK * 2) {
+      delete store.ips[ipKey]
+      changed = true
+    }
+    if (changed) writeStore(store, resolved)
+  })
 }
 
 export function resolveRateLimitStorePath(dbPath) {

@@ -34,7 +34,7 @@ export async function seedTestPasswords(dbPath, passwords = TEST_PASSWORDS) {
   const suspendedClientHash = await hashPassword(passwords.suspendedClient || passwords.client)
   const suspendedEmpHash = await hashPassword(passwords.suspendedEmployee || passwords.employee)
 
-  mutateDb((db) => {
+  await mutateDb((db) => {
     for (const admin of db.admins || []) {
       if (admin.username === 'ksr.owner') applyPasswordHashToRecord(admin, ownerHash)
     }

@@ -1,5 +1,6 @@
-import { getTodayIso, mutateDb, nextSequenceId } from './db.js'
+﻿import { getTodayIso, nextSequenceId } from './runtimeDb.js'
 import { appendAuditLog } from './accessControl.js'
+import { getRuntimeDataStore } from './store/index.js'
 
 function diffDays(targetIso, todayIso) {
   const t = Date.parse(`${targetIso}T00:00:00Z`)
@@ -192,9 +193,10 @@ let schedulerStarted = false
 export function startReminderScheduler({ dbPath, intervalMs = 60 * 60 * 1000 } = {}) {
   if (schedulerStarted) return
   schedulerStarted = true
+  const store = getRuntimeDataStore()
   const timer = setInterval(() => {
     Promise.resolve().then(async () => {
-      await mutateDb(async (db) => {
+      await store.mutateDb(async (db) => {
         await runReminderSweep(db, { triggeredBy: 'scheduler' })
       }, dbPath)
     }).catch(() => {

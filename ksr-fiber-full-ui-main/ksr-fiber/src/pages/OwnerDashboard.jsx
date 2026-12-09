@@ -58,6 +58,7 @@ export default function OwnerDashboard() {
   const [modal, setModal] = useState(null)
   const [summary, setSummary] = useState(null)
   const [verifying, setVerifying] = useState('')
+  const [verifyKeys, setVerifyKeys] = useState({})
   const [noteModalOpen, setNoteModalOpen] = useState(false)
   const [noteCrf, setNoteCrf] = useState('')
   const [noteText, setNoteText] = useState('')
@@ -79,13 +80,25 @@ export default function OwnerDashboard() {
   }, [loadSummary])
 
   const handleQuickVerify = async (inv) => {
+    if (verifying) return
     setVerifying(inv)
+    const keyName = `${inv}:Approved`
+    const idempotencyKey = verifyKeys[keyName] || (globalThis.crypto?.randomUUID?.() || `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (!verifyKeys[keyName]) setVerifyKeys((m) => ({ ...m, [keyName]: idempotencyKey }))
     try {
       await apiFetch(`/api/admin/verifications/${encodeURIComponent(inv)}/decide`, {
         method: 'POST',
         body: { decision: 'Approved' },
+        idempotencyKey,
       })
       await loadSummary()
+      setVerifyKeys((m) => {
+        const next = { ...m }
+        delete next[keyName]
+        return next
+      })
+    } catch {
+      // Keep same idempotency key for retry of the same logical decision.
     } finally {
       setVerifying('')
     }

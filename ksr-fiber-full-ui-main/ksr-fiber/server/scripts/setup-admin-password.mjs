@@ -55,7 +55,7 @@ async function main() {
   ensureDb(dbPath)
 
   const passwordHash = await hashPassword(password)
-  const result = mutateDb((db) => {
+  const result = await mutateDb((db) => {
     const admin = (db.admins || []).find((a) => String(a.username).toLowerCase() === String(args.username).toLowerCase())
     if (!admin) return { error: `Admin username "${args.username}" not found.` }
     if (hasUsablePasswordHash(admin.passwordHash) && !args.force) {

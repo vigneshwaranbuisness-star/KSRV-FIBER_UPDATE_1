@@ -1,4 +1,110 @@
-import { EXPENSE_CATEGORIES, getTodayIso, mutateDb, nextSequenceId, readDb, writeDb } from './db.js'
+import crypto from 'node:crypto'
+import { EXPENSE_CATEGORIES, getTodayIso, mutateDb, nextSequenceId, readDb, writeDb } from './runtimeDb.js'
+
+const IDEMPOTENCY_KEY_MAX = 128
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/
+
+function getIdempotencyKey(req, body) {
+  const headerKey = String(req.headers?.['idempotency-key'] || '').trim()
+  const bodyKey = body && typeof body === 'object' ? String(body.idempotencyKey || '').trim() : ''
+  const key = headerKey || bodyKey
+  if (!key) return { key: null }
+  if (key.length > IDEMPOTENCY_KEY_MAX || !IDEMPOTENCY_KEY_RE.test(key)) {
+    return { error: 'Invalid idempotency key format.' }
+  }
+  return { key }
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).sort()
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(value[k])).join(',') + '}'
+  }
+  return JSON.stringify(value)
+}
+
+function hashIdempotencyPayload(payload) {
+  return crypto.createHash('sha256').update(stableStringify(payload)).digest('hex')
+}
+
+function findIdempotencyRecord(db, { scope, actorId, key }) {
+  if (!Array.isArray(db.idempotencyRecords)) db.idempotencyRecords = []
+  return db.idempotencyRecords.find((r) => r.scope === scope && r.actorId === actorId && r.key === key) || null
+}
+
+function storeIdempotencyRecord(db, record) {
+  if (!Array.isArray(db.idempotencyRecords)) db.idempotencyRecords = []
+  db.idempotencyRecords.unshift(record)
+  return record
+}
+
+function buildIdempotencyReplay(record) {
+  return {
+    replay: true,
+    code: Number(record.responseCode || 200),
+    body: record.responseBody && typeof record.responseBody === 'object' ? { ...record.responseBody } : record.responseBody,
+  }
+}
+
+function idempotencyErrorResult(code, error, extra = {}) {
+  return { code, error, ...extra }
+}
+
+function isVoidedExpense(expense) {
+  return expense?.status === 'Voided'
+}
+
+function isActiveExpense(expense) {
+  return !isVoidedExpense(expense)
+}
+
+function normalizeExpenseRecord(expense) {
+  const e = expense && typeof expense === 'object' ? expense : {}
+  return {
+    ...e,
+    status: e.status === 'Voided' ? 'Voided' : 'Active',
+    history: Array.isArray(e.history) ? e.history : [],
+    voidedAt: e.voidedAt || null,
+    voidedBy: e.voidedBy || null,
+    voidedByName: e.voidedByName || null,
+    voidReason: typeof e.voidReason === 'string' ? e.voidReason : '',
+  }
+}
+
+function getExpenseSnapshot(expense) {
+  const e = normalizeExpenseRecord(expense)
+  return {
+    expenseId: e.expenseId,
+    title: e.title || '',
+    category: e.category || '',
+    amount: Number(e.amount || 0),
+    date: e.date || '',
+    description: e.description || '',
+    paymentMethod: e.paymentMethod || '',
+    status: e.status,
+    voidedAt: e.voidedAt || null,
+    voidedBy: e.voidedBy || null,
+    voidedByName: e.voidedByName || null,
+    voidReason: e.voidReason || '',
+  }
+}
+
+function buildExpenseHistoryEntry(live, { action, actorUser, reason = '', before = null, after = null, changedFields = [] }) {
+  const nowIso = new Date().toISOString()
+  return {
+    historyId: nextSequenceId((live.expenses || []).flatMap((e) => (Array.isArray(e?.history) ? e.history : [])), 'historyId', 'EXH-2026'),
+    action,
+    timestamp: nowIso,
+    actorId: actorUser.userId,
+    actorRole: actorUser.role,
+    actorName: actorUser.name,
+    reason: String(reason || '').trim(),
+    before,
+    after,
+    changedFields: Array.isArray(changedFields) ? changedFields : [],
+  }
+}
 import {
   applyPasswordHashToRecord,
   authenticateRequest,
@@ -131,8 +237,8 @@ function readBody(req) {
   })
 }
 
-function denyAndLog(dbPath, user, action, employeeId, clientIds, details) {
-  mutateDb((db) => {
+async function denyAndLog(dbPath, user, action, employeeId, clientIds, details) {
+  await mutateDb((db) => {
     appendAuditLog(db, {
       action,
       actorId: user?.userId || 'ANONYMOUS',
@@ -146,9 +252,9 @@ function denyAndLog(dbPath, user, action, employeeId, clientIds, details) {
   }, dbPath)
 }
 
-function requireOwner(user, res, dbPath, action, details) {
+async function requireOwner(user, res, dbPath, action, details) {
   if (user.role === 'owner') return true
-  denyAndLog(dbPath, user, action, user.employeeId || null, [], details)
+  await denyAndLog(dbPath, user, action, user.employeeId || null, [], details)
   sendJson(res, 403, { error: 'Admin access required for this operation.' })
   return false
 }
@@ -216,7 +322,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     const rate = checkLoginRateLimit(req, username, { storePath: rateStorePath })
     if (rate.blocked) {
-      mutateDb((live) => {
+      await mutateDb((live) => {
         appendSecurityAudit(live, {
           action: 'ACCOUNT_TEMPORARILY_LOCKED',
           details: `Login temporarily limited for identifier ${String(username).trim().slice(0, 64)}`,
@@ -227,13 +333,13 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
-    const db = readDb(dbPath)
+    const db = await readDb(dbPath)
     const account = resolveAccountByUsername(db, username)
 
     if (!account || !hasUsablePasswordHash(account.passwordHash)) {
       await verifyPasswordDummy(password)
-      const fail = recordLoginFailure(req, username, { storePath: rateStorePath })
-      mutateDb((live) => {
+      const fail = await recordLoginFailure(req, username, { storePath: rateStorePath })
+      await mutateDb((live) => {
         appendSecurityAudit(live, {
           action: 'FAILED_LOGIN',
           details: `Failed login for unknown or uninitialized account identifier`,
@@ -253,8 +359,8 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     const passwordOk = await verifyPassword(password, account.passwordHash)
     if (!passwordOk) {
-      const fail = recordLoginFailure(req, username, { storePath: rateStorePath })
-      mutateDb((live) => {
+      const fail = await recordLoginFailure(req, username, { storePath: rateStorePath })
+      await mutateDb((live) => {
         appendSecurityAudit(live, {
           action: 'FAILED_LOGIN',
           actorId: account.userId,
@@ -281,7 +387,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     if (account.role === 'employee') {
-      const loginResult = mutateDb((live) => {
+      const loginResult = await mutateDb((live) => {
         const emp = live.employees.find((e) => e.id === account.employeeId)
         const blockState = isEmployeeLoginBlocked(emp)
         if (blockState.blocked) {
@@ -323,7 +429,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         return true
       }
 
-      clearLoginRateLimit(req, username, { storePath: rateStorePath })
+      await clearLoginRateLimit(req, username, { storePath: rateStorePath })
       const token = signToken(buildTokenPayload(loginResult.account, { sid: loginResult.session.sessionId }))
       sendJson(res, 200, {
         token,
@@ -333,7 +439,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     if (account.status === 'Suspended') {
-      mutateDb((live) => {
+      await mutateDb((live) => {
         appendSecurityAudit(live, {
           action: 'SUSPENDED_ACCOUNT_LOGIN_ATTEMPT',
           actorId: account.userId,
@@ -349,8 +455,8 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
-    clearLoginRateLimit(req, username, { storePath: rateStorePath })
-    mutateDb((live) => {
+    await clearLoginRateLimit(req, username, { storePath: rateStorePath })
+    await mutateDb((live) => {
       appendSecurityAudit(live, {
         action: 'SUCCESSFUL_LOGIN',
         actorId: account.userId,
@@ -383,7 +489,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
-    const previewDb = readDb(dbPath)
+    const previewDb = await readDb(dbPath)
     const resolved = resolveAccountByUsername(previewDb, username)
     if (!resolved) {
       sendJson(res, 400, { error: 'Unable to complete password setup.' })
@@ -425,7 +531,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     const passwordHash = await hashPassword(newPassword)
-    mutateDb((live) => {
+    await mutateDb((live) => {
       const again = resolveAccountByUsername(live, username)
       if (!again) return
       // Re-check bootstrap/setup authorization against live DB before writing
@@ -473,7 +579,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
   }
 
   // All remaining /api routes require a valid authenticated session token
-  const db = readDb(dbPath)
+  const db = await readDb(dbPath)
   const user = authenticateRequest(req, db)
   if (!user) {
     sendJson(res, 401, { error: 'Authentication required. Please sign in.' })
@@ -482,7 +588,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   if (method === 'POST' && pathname === '/api/auth/logout') {
     if (user.role === 'employee') {
-      mutateDb((live) => {
+      await mutateDb((live) => {
         recordEmployeeLogout(live, user.employeeId, user.sessionId)
         appendSecurityAudit(live, {
           action: 'SESSION_REVOKED',
@@ -511,7 +617,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
-    const liveDb = readDb(dbPath)
+    const liveDb = await readDb(dbPath)
     const located = findAccountRecord(liveDb, {
       accountType: user.role === 'owner' ? 'admin' : user.role,
       accountId: user.role === 'client' ? user.clientId : user.userId,
@@ -537,7 +643,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     const newHash = await hashPassword(newPassword)
-    mutateDb((live) => {
+    await mutateDb((live) => {
       const again = findAccountRecord(live, {
         accountType: located.accountType,
         accountId: located.accountType === 'client' ? located.record.crf : located.record.id || located.record.username,
@@ -578,7 +684,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   // Admin provisions / resets another account password (never returned in response)
   if (method === 'POST' && pathname === '/api/auth/admin/set-password') {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_PASSWORD_RESET', 'Non-owner attempted admin password set')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_PASSWORD_RESET', 'Non-owner attempted admin password set'))) {
       return true
     }
     const accountType = String(body.accountType || '').trim().toLowerCase()
@@ -593,7 +699,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
-    const locatedPreview = findAccountRecord(readDb(dbPath), { accountType, accountId })
+    const locatedPreview = findAccountRecord(await readDb(dbPath), { accountType, accountId })
     if (!locatedPreview) {
       sendJson(res, 404, { error: 'Account not found.' })
       return true
@@ -608,7 +714,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
     const newHash = await hashPassword(newPassword)
 
-    mutateDb((live) => {
+    await mutateDb((live) => {
       const located = findAccountRecord(live, { accountType, accountId })
       if (!located) return { error: 'Account not found.', code: 404 }
       applyPasswordHashToRecord(located.record, newHash)
@@ -634,7 +740,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   // Admin issues a short-lived one-time setup token (hashed at rest)
   if (method === 'POST' && pathname === '/api/auth/admin/create-setup-token') {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_SETUP_TOKEN', 'Non-owner attempted setup token create')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_SETUP_TOKEN', 'Non-owner attempted setup token create'))) {
       return true
     }
     const accountType = String(body.accountType || '').trim().toLowerCase()
@@ -647,7 +753,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     const tokenHash = await hashSetupToken(rawToken)
     const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS).toISOString()
 
-    const result = mutateDb((live) => {
+    const result = await mutateDb((live) => {
       const located = findAccountRecord(live, { accountType, accountId })
       if (!located) return { error: 'Account not found.', code: 404 }
       located.record.passwordSetupTokenHash = tokenHash
@@ -693,7 +799,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       sendJson(res, 200, { ok: true, online: false })
       return true
     }
-    mutateDb((live) => {
+    await mutateDb((live) => {
       recordEmployeeActivity(
         live,
         user.employeeId,
@@ -752,7 +858,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
   }
 
   if (method === 'POST' && pathname === '/api/clients') {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_CREATE', 'Non-owner attempted to create a client')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_CREATE', 'Non-owner attempted to create a client'))) {
       return true
     }
     const crf = String(body.crf || '').trim()
@@ -784,7 +890,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       initialPasswordHash = await hashPassword(body.initialPassword)
     }
 
-    const result = mutateDb((live) => {
+    const result = await mutateDb((live) => {
       if (live.clients.some((c) => c.crf === crf)) {
         return { error: `Client ${crf} already exists.`, code: 409 }
       }
@@ -854,7 +960,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     if (method === 'GET') {
       if (!canAccessClient(db, user, crf)) {
-        denyAndLog(
+        await denyAndLog(
           dbPath,
           user,
           'UNAUTHORIZED_CLIENT_READ',
@@ -880,7 +986,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     if (method === 'PUT' || method === 'PATCH') {
       if (!canAccessClient(db, user, crf)) {
-        denyAndLog(
+        await denyAndLog(
           dbPath,
           user,
           'UNAUTHORIZED_CLIENT_WRITE',
@@ -900,7 +1006,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           body.stb !== undefined ||
           body.monthlyAmount !== undefined)
       ) {
-        denyAndLog(
+        await denyAndLog(
           dbPath,
           user,
           'UNAUTHORIZED_CLIENT_ADMIN_FIELD_WRITE',
@@ -920,7 +1026,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           return true
         }
       }
-      const updated = mutateDb((live) => {
+      const updated = await mutateDb((live) => {
         const idx = live.clients.findIndex((c) => c.crf === crf)
         if (idx === -1) return null
         const prev = live.clients[idx]
@@ -981,10 +1087,10 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     if (method === 'DELETE') {
-      if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_DELETE', `Blocked attempt to delete client ${crf}`)) {
+      if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_DELETE', `Blocked attempt to delete client ${crf}`))) {
         return true
       }
-      const deleted = mutateDb((live) => {
+      const deleted = await mutateDb((live) => {
         const idx = live.clients.findIndex((c) => c.crf === crf)
         if (idx === -1) return false
         const [removed] = live.clients.splice(idx, 1)
@@ -1013,7 +1119,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   // Employees list & creation (Owner only)
   if (method === 'GET' && pathname === '/api/employees') {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_EMPLOYEES_READ', 'Non-owner attempted to list all employees')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_EMPLOYEES_READ', 'Non-owner attempted to list all employees'))) {
       return true
     }
     const totalClients = db.clients.length
@@ -1047,7 +1153,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
   }
 
   if (method === 'POST' && pathname === '/api/employees') {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_EMPLOYEE_CREATE', 'Non-owner attempted to create an employee')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_EMPLOYEE_CREATE', 'Non-owner attempted to create an employee'))) {
       return true
     }
     const id = String(body.id || '').trim()
@@ -1067,7 +1173,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       initialPasswordHash = await hashPassword(body.initialPassword)
     }
 
-    const result = mutateDb((live) => {
+    const result = await mutateDb((live) => {
       if (live.employees.some((e) => e.id === id || e.username.toLowerCase() === username)) {
         return { error: 'Employee ID or Username already exists.', code: 409 }
       }
@@ -1106,7 +1212,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
   if (method === 'GET' && pathname === '/api/payments') {
     const crfFilter = url.searchParams.get('crf')
     if (crfFilter && !canAccessClient(db, user, crfFilter)) {
-      denyAndLog(
+      await denyAndLog(
         dbPath,
         user,
         'UNAUTHORIZED_PAYMENT_READ',
@@ -1132,7 +1238,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
     if (!canAccessClient(db, user, crf)) {
-      denyAndLog(
+      await denyAndLog(
         dbPath,
         user,
         'UNAUTHORIZED_PAYMENT_WRITE',
@@ -1148,7 +1254,38 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       sendJson(res, 400, { error: 'Payment amount must be greater than zero.' })
       return true
     }
-    const result = mutateDb((live) => {
+    const idem = getIdempotencyKey(req, body)
+    if (idem.error) {
+      sendJson(res, 400, { error: idem.error })
+      return true
+    }
+    const idemScope = 'payments.collect'
+    const idemPayloadHash = idem.key
+      ? hashIdempotencyPayload({
+          scope: idemScope,
+          actorId: user.userId,
+          crf,
+          amount,
+          method: body.method || '',
+          refNo: String(body.refNo || body.transactionId || '').trim(),
+          isoDate: body.isoDate || '',
+          month: body.month || '',
+          year: body.year || '',
+          plan: body.plan || '',
+        })
+      : null
+    const result = await mutateDb((live) => {
+      if (idem.key) {
+        const existing = findIdempotencyRecord(live, { scope: idemScope, actorId: user.userId, key: idem.key })
+        if (existing) {
+          if (existing.requestHash !== idemPayloadHash) {
+            return idempotencyErrorResult(409, 'Idempotency key has already been used with a different request payload.')
+          }
+          if (existing.status === 'completed') return buildIdempotencyReplay(existing)
+          return idempotencyErrorResult(409, 'A matching request is already being processed. Please retry.')
+        }
+      }
+
       const client = live.clients.find((c) => c.crf === crf)
       if (!client) return { error: 'Client not found.', code: 404 }
       const isoDate = String(body.isoDate || getTodayIso())
@@ -1211,10 +1348,29 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         status: 'Allowed',
       })
 
-      return { payment, code: 201 }
+      const response = { code: 201, body: { payment } }
+      if (idem.key) {
+        storeIdempotencyRecord(live, {
+          key: idem.key,
+          scope: idemScope,
+          actorId: user.userId,
+          actorRole: user.role,
+          requestHash: idemPayloadHash,
+          status: 'completed',
+          resourceIds: { inv: payment.inv, receiptNumber: payment.receiptNumber, crf: payment.crf },
+          responseCode: response.code,
+          responseBody: response.body,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+      }
+      return response
     }, dbPath)
-
-    sendJson(res, result.code, result.error ? { error: result.error } : { payment: result.payment })
+    if (result.replay) {
+      sendJson(res, result.code, result.body)
+      return true
+    }
+    sendJson(res, result.code, result.error ? { error: result.error } : result.body)
     return true
   }
 
@@ -1229,7 +1385,34 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       sendJson(res, 400, { error: 'Payment amount must be greater than zero.' })
       return true
     }
-    const result = mutateDb((live) => {
+    const idem = getIdempotencyKey(req, body)
+    if (idem.error) {
+      sendJson(res, 400, { error: idem.error })
+      return true
+    }
+    const idemScope = 'payments.client_submit'
+    const idemPayloadHash = idem.key
+      ? hashIdempotencyPayload({
+          scope: idemScope,
+          actorId: user.userId,
+          clientId: user.clientId,
+          amount,
+          method: String(body.method || 'UPI'),
+          transactionId: String(body.transactionId || '').trim(),
+        })
+      : null
+    const result = await mutateDb((live) => {
+      if (idem.key) {
+        const existing = findIdempotencyRecord(live, { scope: idemScope, actorId: user.userId, key: idem.key })
+        if (existing) {
+          if (existing.requestHash !== idemPayloadHash) {
+            return idempotencyErrorResult(409, 'Idempotency key has already been used with a different request payload.')
+          }
+          if (existing.status === 'completed') return buildIdempotencyReplay(existing)
+          return idempotencyErrorResult(409, 'A matching request is already being processed. Please retry.')
+        }
+      }
+
       const client = live.clients.find((c) => c.crf === user.clientId)
       if (!client) return { error: 'Client not found.', code: 404 }
       const isoDate = getTodayIso()
@@ -1256,9 +1439,29 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         verifiedAt: null,
       }
       live.payments.unshift(payment)
-      return { payment, code: 201 }
+      const response = { code: 201, body: { payment } }
+      if (idem.key) {
+        storeIdempotencyRecord(live, {
+          key: idem.key,
+          scope: idemScope,
+          actorId: user.userId,
+          actorRole: user.role,
+          requestHash: idemPayloadHash,
+          status: 'completed',
+          resourceIds: { inv: payment.inv, crf: payment.crf },
+          responseCode: response.code,
+          responseBody: response.body,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+      }
+      return response
     }, dbPath)
-    sendJson(res, result.code, result.error ? { error: result.error } : { payment: result.payment })
+    if (result.replay) {
+      sendJson(res, result.code, result.body)
+      return true
+    }
+    sendJson(res, result.code, result.error ? { error: result.error } : result.body)
     return true
   }
 
@@ -1285,7 +1488,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
     if (!canAccessClient(db, user, found.crf)) {
-      denyAndLog(
+      await denyAndLog(
         dbPath,
         user,
         'UNAUTHORIZED_RECEIPT_READ',
@@ -1323,7 +1526,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
     if (!canAccessClient(db, user, existing.crf)) {
-      denyAndLog(
+      await denyAndLog(
         dbPath,
         user,
         'UNAUTHORIZED_COMPLAINT_WRITE',
@@ -1334,7 +1537,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       sendJson(res, 403, { error: 'Access denied: complaint belongs to an unassigned client.' })
       return true
     }
-    const updated = mutateDb((live) => {
+    const updated = await mutateDb((live) => {
       const target = live.complaints.find((c) => c.id === id)
       if (!target) return null
       if (body.status) target.status = body.status
@@ -1409,7 +1612,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   // Admin-only routes
   if (pathname.startsWith('/api/admin/')) {
-    if (!requireOwner(user, res, dbPath, 'UNAUTHORIZED_ADMIN_ACCESS', `Blocked ${pathname} access by ${user.role}`)) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_ADMIN_ACCESS', `Blocked ${pathname} access by ${user.role}`))) {
       return true
     }
 
@@ -1494,8 +1697,34 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         sendJson(res, 400, { error: 'decision must be Approved or Rejected.' })
         return true
       }
+      const idem = getIdempotencyKey(req, body)
+      if (idem.error) {
+        sendJson(res, 400, { error: idem.error })
+        return true
+      }
+      const idemScope = 'payments.verify_decide'
+      const idemPayloadHash = idem.key
+        ? hashIdempotencyPayload({
+            scope: idemScope,
+            actorId: user.userId,
+            inv,
+            decision,
+            notes: String(body.notes || '').trim(),
+          })
+        : null
 
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
+        if (idem.key) {
+          const existing = findIdempotencyRecord(live, { scope: idemScope, actorId: user.userId, key: idem.key })
+          if (existing) {
+            if (existing.requestHash !== idemPayloadHash) {
+              return idempotencyErrorResult(409, 'Idempotency key has already been used with a different request payload.')
+            }
+            if (existing.status === 'completed') return buildIdempotencyReplay(existing)
+            return idempotencyErrorResult(409, 'A matching request is already being processed. Please retry.')
+          }
+        }
+
         const payment = live.payments.find((p) => p.inv === inv)
         if (!payment) return { error: 'Payment record not found.', code: 404 }
         if (payment.verificationStatus !== 'Pending') {
@@ -1519,7 +1748,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           )
           payment.verifiedBy = user.name
           payment.verifiedAt = nowIso
-          payment.notes = body.notes || '—'
+          payment.notes = body.notes || '�?"'
 
           if (payment.collectedByEmployeeId) {
             const emp = live.employees.find((e) => e.id === payment.collectedByEmployeeId)
@@ -1533,7 +1762,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
             actorName: user.name,
             employeeId: payment.collectedByEmployeeId || null,
             clientIds: [payment.crf],
-            details: `Verified ${payment.inv} (₹${payment.paid}) — Issued receipt ${payment.receiptNumber}`,
+            details: `Verified ${payment.inv} (₹${payment.paid}) �?" Issued receipt ${payment.receiptNumber}`,
             status: 'Allowed',
           })
         } else {
@@ -1551,15 +1780,35 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
             actorName: user.name,
             employeeId: payment.collectedByEmployeeId || null,
             clientIds: [payment.crf],
-            details: `Rejected ${payment.inv} (₹${payment.paid}) — No receipt issued`,
+            details: `Rejected ${payment.inv} (₹${payment.paid}) �?" No receipt issued`,
             status: 'Allowed',
           })
         }
 
-        return { payment, code: 200 }
+        const response = { code: 200, body: { payment } }
+        if (idem.key) {
+          storeIdempotencyRecord(live, {
+            key: idem.key,
+            scope: idemScope,
+            actorId: user.userId,
+            actorRole: user.role,
+            requestHash: idemPayloadHash,
+            status: 'completed',
+            resourceIds: { inv: payment.inv, receiptNumber: payment.receiptNumber || null, crf: payment.crf, decision },
+            responseCode: response.code,
+            responseBody: response.body,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          })
+        }
+        return response
       }, dbPath)
 
-      sendJson(res, result.code, result.error ? { error: result.error } : { payment: result.payment })
+      if (result.replay) {
+        sendJson(res, result.code, result.body)
+        return true
+      }
+      sendJson(res, result.code, result.error ? { error: result.error } : result.body)
       return true
     }
 
@@ -1594,13 +1843,17 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       const from = url.searchParams.get('from') || ''
       const to = url.searchParams.get('to') || ''
       const category = url.searchParams.get('category') || ''
-      const expenses = (db.expenses || []).filter((e) => {
+      const statusFilter = String(url.searchParams.get('status') || 'active').trim().toLowerCase()
+      const normalizedStatus = ['active', 'voided', 'all'].includes(statusFilter) ? statusFilter : 'active'
+      const expenses = (db.expenses || []).map(normalizeExpenseRecord).filter((e) => {
+        if (normalizedStatus === 'active' && !isActiveExpense(e)) return false
+        if (normalizedStatus === 'voided' && !isVoidedExpense(e)) return false
         if (from && e.date < from) return false
         if (to && e.date > to) return false
         if (category && e.category !== category) return false
         return true
       })
-      sendJson(res, 200, { expenses, categories: EXPENSE_CATEGORIES })
+      sendJson(res, 200, { expenses, categories: EXPENSE_CATEGORIES, statusFilter: normalizedStatus })
       return true
     }
 
@@ -1617,10 +1870,11 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         return true
       }
 
-      const result = mutateDb((live) => {
-        const duplicate = (live.expenses || []).some(
+      const result = await mutateDb((live) => {
+        const duplicate = (live.expenses || []).map(normalizeExpenseRecord).some(
           (e) =>
-            e.title.toLowerCase() === title.toLowerCase() &&
+            isActiveExpense(e) &&
+            String(e.title || '').toLowerCase() === title.toLowerCase() &&
             e.category === category &&
             Number(e.amount) === amount &&
             e.date === date
@@ -1637,10 +1891,24 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           date,
           description,
           paymentMethod,
+          status: 'Active',
+          voidedAt: null,
+          voidedBy: null,
+          voidedByName: null,
+          voidReason: '',
           addedBy: user.name,
           createdAt: nowIso,
           updatedAt: nowIso,
+          history: [],
         }
+        const createdEntry = buildExpenseHistoryEntry(live, {
+          action: 'CREATED',
+          actorUser: user,
+          before: null,
+          after: getExpenseSnapshot(expense),
+          changedFields: ['title', 'category', 'amount', 'date', 'description', 'paymentMethod', 'status'],
+        })
+        expense.history.push(createdEntry)
         live.expenses.unshift(expense)
         appendAuditLog(live, {
           action: 'CREATE_EXPENSE',
@@ -1659,6 +1927,92 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       return true
     }
 
+    const expenseVoidMatch = pathname.match(/^\/api\/admin\/expenses\/([^/]+)\/void$/)
+    if (expenseVoidMatch && method === 'POST') {
+      const expenseId = decodeURIComponent(expenseVoidMatch[1])
+      const reason = String(body.reason || '').trim()
+      if (reason.length < 2) {
+        sendJson(res, 400, { error: 'Void reason is required.' })
+        return true
+      }
+      const idem = getIdempotencyKey(req, body)
+      if (idem.error) { sendJson(res, 400, { error: idem.error }); return true }
+      const idemScope = 'expenses.void'
+      const idemPayloadHash = idem.key
+        ? hashIdempotencyPayload({ scope: idemScope, actorId: user.userId, expenseId, action: 'void', reason })
+        : null
+      const result = await mutateDb((live) => {
+        if (idem.key) {
+          const existing = findIdempotencyRecord(live, { scope: idemScope, actorId: user.userId, key: idem.key })
+          if (existing) {
+            if (existing.requestHash !== idemPayloadHash) {
+              return idempotencyErrorResult(409, 'Idempotency key has already been used with a different request payload.')
+            }
+            if (existing.status === 'completed') return buildIdempotencyReplay(existing)
+            return idempotencyErrorResult(409, 'A matching request is already being processed. Please retry.')
+          }
+        }
+        const target = (live.expenses || []).find((e) => e.expenseId === expenseId)
+        if (!target) return { error: 'Expense not found.', code: 404 }
+        const normalized = normalizeExpenseRecord(target)
+        Object.assign(target, normalized)
+        if (isVoidedExpense(target)) {
+          const response = { code: 200, body: { expense: target, alreadyVoided: true } }
+          if (idem.key) {
+            storeIdempotencyRecord(live, {
+              key: idem.key, scope: idemScope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+              status: 'completed', resourceIds: { expenseId: target.expenseId }, responseCode: response.code, responseBody: response.body,
+              createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            })
+          }
+          return response
+        }
+        const before = getExpenseSnapshot(target)
+        const nowIso = new Date().toISOString()
+        target.status = 'Voided'
+        target.voidedAt = nowIso
+        target.voidedBy = user.userId
+        target.voidedByName = user.name
+        target.voidReason = reason
+        target.updatedAt = nowIso
+        const after = getExpenseSnapshot(target)
+        const historyEntry = buildExpenseHistoryEntry(live, { action: 'VOIDED', actorUser: user, reason, before, after, changedFields: ['status', 'voidedAt', 'voidedBy', 'voidedByName', 'voidReason'] })
+        if (!Array.isArray(target.history)) target.history = []
+        target.history.push(historyEntry)
+        appendAuditLog(live, {
+          action: 'VOID_EXPENSE',
+          actorId: user.userId,
+          actorRole: user.role,
+          actorName: user.name,
+          employeeId: null,
+          clientIds: [],
+          details: `Voided expense ${expenseId}: ${target.title} ₹${target.amount} (${reason})`,
+          status: 'Allowed',
+        })
+        const response = { code: 200, body: { expense: target, voided: true } }
+        if (idem.key) {
+          storeIdempotencyRecord(live, {
+            key: idem.key, scope: idemScope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+            status: 'completed', resourceIds: { expenseId: target.expenseId }, responseCode: response.code, responseBody: response.body,
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          })
+        }
+        return response
+      }, dbPath)
+      if (result.replay) { sendJson(res, result.code, result.body); return true }
+      sendJson(res, result.code, result.error ? { error: result.error } : result.body)
+      return true
+    }
+
+    const expenseHistoryMatch = pathname.match(/^\/api\/admin\/expenses\/([^/]+)\/history$/)
+    if (expenseHistoryMatch && method === 'GET') {
+      const expenseId = decodeURIComponent(expenseHistoryMatch[1])
+      const expense = (db.expenses || []).map(normalizeExpenseRecord).find((e) => e.expenseId === expenseId)
+      if (!expense) { sendJson(res, 404, { error: 'Expense not found.' }); return true }
+      sendJson(res, 200, { expenseId, history: Array.isArray(expense.history) ? expense.history : [] })
+      return true
+    }
+
     const expenseMatch = pathname.match(/^\/api\/admin\/expenses\/([^/]+)$/)
     if (expenseMatch) {
       const expenseId = decodeURIComponent(expenseMatch[1])
@@ -1668,19 +2022,25 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         const category = String(body.category || '').trim()
         const amount = Number(body.amount || 0)
         const date = String(body.date || '').trim()
+        const description = String(body.description || '').trim()
+        const paymentMethod = String(body.paymentMethod || 'Cash').trim()
 
         if (!title || !EXPENSE_CATEGORIES.includes(category) || !amount || amount <= 0 || !date) {
           sendJson(res, 400, { error: 'Valid title, category, date, and positive amount are required.' })
           return true
         }
 
-        const result = mutateDb((live) => {
-          const target = live.expenses.find((e) => e.expenseId === expenseId)
+        const result = await mutateDb((live) => {
+          const target = (live.expenses || []).find((e) => e.expenseId === expenseId)
           if (!target) return { error: 'Expense not found.', code: 404 }
-          const duplicate = live.expenses.some(
+          const normalized = normalizeExpenseRecord(target)
+          Object.assign(target, normalized)
+          if (isVoidedExpense(target)) return { error: 'Voided expense cannot be edited.', code: 409 }
+          const duplicate = (live.expenses || []).map(normalizeExpenseRecord).some(
             (e) =>
               e.expenseId !== expenseId &&
-              e.title.toLowerCase() === title.toLowerCase() &&
+              isActiveExpense(e) &&
+              String(e.title || '').toLowerCase() === title.toLowerCase() &&
               e.category === category &&
               Number(e.amount) === amount &&
               e.date === date
@@ -1688,13 +2048,20 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           if (duplicate) {
             return { error: 'Another expense with identical title, category, amount, and date already exists.', code: 409 }
           }
+          const before = getExpenseSnapshot(target)
           target.title = title
           target.category = category
           target.amount = amount
           target.date = date
-          target.description = String(body.description ?? target.description ?? '')
-          target.paymentMethod = String(body.paymentMethod ?? target.paymentMethod ?? 'Cash')
+          target.description = description
+          target.paymentMethod = paymentMethod
           target.updatedAt = new Date().toISOString()
+          const after = getExpenseSnapshot(target)
+          const changedFields = ['title','category','amount','date','description','paymentMethod'].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
+          if (changedFields.length > 0) {
+            if (!Array.isArray(target.history)) target.history = []
+            target.history.push(buildExpenseHistoryEntry(live, { action: 'EDITED', actorUser: user, before, after, changedFields }))
+          }
 
           appendAuditLog(live, {
             action: 'UPDATE_EXPENSE',
@@ -1714,23 +2081,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       }
 
       if (method === 'DELETE') {
-        const result = mutateDb((live) => {
-          const idx = live.expenses.findIndex((e) => e.expenseId === expenseId)
-          if (idx === -1) return { error: 'Expense not found.', code: 404 }
-          const [removed] = live.expenses.splice(idx, 1)
-          appendAuditLog(live, {
-            action: 'DELETE_EXPENSE',
-            actorId: user.userId,
-            actorRole: user.role,
-            actorName: user.name,
-            employeeId: null,
-            clientIds: [],
-            details: `Deleted expense ${expenseId}: ${removed.title} ₹${removed.amount}`,
-            status: 'Allowed',
-          })
-          return { ok: true, code: 200 }
-        }, dbPath)
-        sendJson(res, result.code, result.error ? { error: result.error } : { ok: true })
+        sendJson(res, 405, { error: 'Hard delete is disabled for expenses. Use POST /api/admin/expenses/:expenseId/void with a reason.' })
         return true
       }
     }
@@ -1759,7 +2110,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     if (method === 'PUT' && pathname === '/api/admin/reminders/settings') {
-      const updated = mutateDb((live) => {
+      const updated = await mutateDb((live) => {
         const cur = live.reminderSettings
         if (body.schedules) {
           cur.schedules = {
@@ -1807,22 +2158,22 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       sendJson(res, 200, {
         settings: updated,
         channelsStatus: {
-          whatsapp: getChannelStatus(readDb(dbPath), 'whatsapp'),
-          sms: getChannelStatus(readDb(dbPath), 'sms'),
-          email: getChannelStatus(readDb(dbPath), 'email'),
+          whatsapp: getChannelStatus(await readDb(dbPath), 'whatsapp'),
+          sms: getChannelStatus(await readDb(dbPath), 'sms'),
+          email: getChannelStatus(await readDb(dbPath), 'email'),
         },
       })
       return true
     }
 
     if (method === 'POST' && pathname === '/api/admin/reminders/run') {
-      const liveDb = readDb(dbPath)
+      const liveDb = await readDb(dbPath)
       const sweepResult = await runReminderSweep(liveDb, {
         todayStr: body.todayStr || getTodayIso(),
         triggeredBy: 'manual',
         adminUser: user,
       })
-      writeDb(liveDb, dbPath)
+      await writeDb(liveDb, dbPath)
       sendJson(res, 200, { ...sweepResult, logs: liveDb.reminderLogs })
       return true
     }
@@ -1871,7 +2222,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         sendJson(res, 400, { error: 'clientIds must be an array.' })
         return true
       }
-      const result = mutateDb(
+      const result = await mutateDb(
         (live) =>
           syncEmployeeAssignments(live, {
             employeeId,
@@ -1896,7 +2247,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         sendJson(res, 400, { error: 'employeeId and clientId/clientIds are required.' })
         return true
       }
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
         const current = getAssignedClientIds(live, employeeId)
         for (const cid of clientIds) current.add(String(cid).trim())
         return syncEmployeeAssignments(live, {
@@ -1912,7 +2263,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     const revokeEmpMatch = pathname.match(/^\/api\/admin\/assignments\/employee\/([^/]+)$/)
     if (method === 'DELETE' && revokeEmpMatch) {
       const employeeId = decodeURIComponent(revokeEmpMatch[1])
-      const result = mutateDb(
+      const result = await mutateDb(
         (live) =>
           syncEmployeeAssignments(live, {
             employeeId,
@@ -1928,7 +2279,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     const revokeSingleMatch = pathname.match(/^\/api\/admin\/assignments\/([^/]+)$/)
     if (method === 'DELETE' && revokeSingleMatch) {
       const assignmentId = decodeURIComponent(revokeSingleMatch[1])
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
         const target = live.employeeClientAssignments.find((a) => a.assignmentId === assignmentId)
         if (!target) return { error: 'Assignment not found.', code: 404 }
         if (target.status !== 'Revoked') {
@@ -1982,7 +2333,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         return true
       }
 
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
         const client = live.clients.find((c) => c.crf === crf)
         if (!client) return { error: 'Client not found.', code: 404 }
         const previousDue = Number(client.due || 0)
@@ -2083,7 +2434,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           return true
         }
 
-        const result = mutateDb((live) => {
+        const result = await mutateDb((live) => {
           const client = live.clients.find((c) => c.crf === crf)
           if (!client) return { error: 'Client not found.', code: 404 }
 
@@ -2132,7 +2483,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       }
 
       if (method === 'DELETE') {
-        const result = mutateDb((live) => {
+        const result = await mutateDb((live) => {
           const client = live.clients.find((c) => c.crf === crf)
           if (!client) return { error: 'Client not found.', code: 404 }
           const idx = live.clientNotes.findIndex((n) => n.crf === crf)
@@ -2157,7 +2508,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     // Admin-only: Employee Activity Monitoring Dashboard
     if (method === 'GET' && pathname === '/api/admin/employee-monitoring') {
-      const report = mutateDb((live) => buildEmployeeMonitoringReport(live), dbPath)
+      const report = await mutateDb((live) => buildEmployeeMonitoringReport(live), dbPath)
       sendJson(res, 200, report)
       return true
     }
@@ -2165,7 +2516,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     const empMonMatch = pathname.match(/^\/api\/admin\/employee-monitoring\/([^/]+)$/)
     if (method === 'GET' && empMonMatch) {
       const employeeId = decodeURIComponent(empMonMatch[1])
-      const report = mutateDb((live) => buildEmployeeMonitoringReport(live), dbPath)
+      const report = await mutateDb((live) => buildEmployeeMonitoringReport(live), dbPath)
       const emp = report.employees.find((e) => e.id === employeeId)
       if (!emp) {
         sendJson(res, 404, { error: 'Employee not found.' })
@@ -2208,7 +2559,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         }
       }
 
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
         const emp = live.employees.find((e) => e.id === employeeId)
         if (!emp) return { error: 'Employee not found.', code: 404 }
 
@@ -2292,7 +2643,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
     // Admin-only: Employee Monitoring Notifications read controls
     if (method === 'POST' && pathname === '/api/admin/employee-notifications/read-all') {
-      const updated = mutateDb((live) => {
+      const updated = await mutateDb((live) => {
         for (const n of live.employeeNotifications || []) n.read = true
         return live.employeeNotifications || []
       }, dbPath)
@@ -2303,7 +2654,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     const notifReadMatch = pathname.match(/^\/api\/admin\/employee-notifications\/([^/]+)\/read$/)
     if (method === 'POST' && notifReadMatch) {
       const notificationId = decodeURIComponent(notifReadMatch[1])
-      const result = mutateDb((live) => {
+      const result = await mutateDb((live) => {
         const target = (live.employeeNotifications || []).find((n) => n.notificationId === notificationId)
         if (!target) return { error: 'Notification not found.', code: 404 }
         target.read = true
@@ -2395,7 +2746,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           return true
         }
 
-        const result = mutateDb((live) => {
+        const result = await mutateDb((live) => {
           const nowIso = new Date().toISOString()
           const prev = live.paymentQr
 
@@ -2465,7 +2816,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       }
 
       if (method === 'DELETE') {
-        const result = mutateDb((live) => {
+        const result = await mutateDb((live) => {
           const prev = live.paymentQr
           if (prev?.storedFilename) {
             deleteQrImageFile(prev.storedFilename, dbPath)

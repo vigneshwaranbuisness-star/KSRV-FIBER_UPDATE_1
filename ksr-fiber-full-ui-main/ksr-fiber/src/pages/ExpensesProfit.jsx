@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Pencil, Trash2, ArrowLeft, Download, FileSpreadsheet, ShieldAlert } from 'lucide-react'
+import { Plus, Pencil, Ban, ArrowLeft, Download, FileSpreadsheet, ShieldAlert, History } from 'lucide-react'
 import { apiFetch } from '../api/client.js'
 import { Field, Grid, Head, Section, Stats, Table, inr, mono } from '../components/kit.jsx'
 import { Modal } from '../components/ui.jsx'
@@ -18,6 +18,7 @@ export default function ExpensesProfit() {
   const [filterFrom, setFilterFrom] = useState('')
   const [filterTo, setFilterTo] = useState('')
   const [filterCat, setFilterCat] = useState('')
+  const [statusFilter, setStatusFilter] = useState('active')
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -33,7 +34,12 @@ export default function ExpensesProfit() {
     paymentMethod: 'Cash',
     description: '',
   })
-  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [voidTarget, setVoidTarget] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidKey, setVoidKey] = useState('')
+  const [historyTarget, setHistoryTarget] = useState(null)
+  const [historyRows, setHistoryRows] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(false)
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -42,6 +48,7 @@ export default function ExpensesProfit() {
       if (filterFrom) expParams.set('from', filterFrom)
       if (filterTo) expParams.set('to', filterTo)
       if (filterCat) expParams.set('category', filterCat)
+      expParams.set('status', statusFilter)
 
       const [expRes, pnlRes] = await Promise.all([
         apiFetch(`/api/admin/expenses?${expParams.toString()}`),
@@ -55,7 +62,7 @@ export default function ExpensesProfit() {
     } finally {
       setLoading(false)
     }
-  }, [filterFrom, filterTo, filterCat, month])
+  }, [filterFrom, filterTo, filterCat, month, statusFilter])
 
   useEffect(() => {
     loadData()
@@ -75,6 +82,7 @@ export default function ExpensesProfit() {
   }
 
   const openEdit = (exp) => {
+    if (exp.status === 'Voided') return
     setEditingId(exp.expenseId)
     setForm({
       title: exp.title,
@@ -114,19 +122,47 @@ export default function ExpensesProfit() {
     }
   }
 
-  const handleDelete = async () => {
-    if (!deleteTarget) return
+  const handleVoid = async () => {
+    if (!voidTarget) return
+    const reason = String(voidReason || '').trim()
+    if (reason.length < 2) {
+      setFeedback({ type: 'error', text: 'Void reason is required.' })
+      return
+    }
+    if (saving) return
     setSaving(true)
     setFeedback(null)
+    const idempotencyKey = voidKey || (globalThis.crypto?.randomUUID?.() || `idem-void-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (!voidKey) setVoidKey(idempotencyKey)
     try {
-      await apiFetch(`/api/admin/expenses/${encodeURIComponent(deleteTarget.expenseId)}`, { method: 'DELETE' })
-      setDeleteTarget(null)
+      const res = await apiFetch(`/api/admin/expenses/${encodeURIComponent(voidTarget.expenseId)}/void`, {
+        method: 'POST',
+        body: { reason },
+        idempotencyKey,
+      })
+      setVoidTarget(null)
+      setVoidReason('')
+      setVoidKey('')
       await loadData()
-      setFeedback({ type: 'success', text: `Deleted expense ${deleteTarget.expenseId}.` })
+      setFeedback({ type: 'success', text: res.alreadyVoided ? `Expense ${voidTarget.expenseId} was already voided.` : `Voided expense ${voidTarget.expenseId}. Original record preserved.` })
     } catch (err) {
       setFeedback({ type: 'error', text: err.message })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const openHistory = async (exp) => {
+    setHistoryTarget(exp)
+    setHistoryRows([])
+    setHistoryLoading(true)
+    try {
+      const res = await apiFetch(`/api/admin/expenses/${encodeURIComponent(exp.expenseId)}/history`)
+      setHistoryRows(res.history || [])
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setHistoryLoading(false)
     }
   }
 
@@ -149,27 +185,30 @@ export default function ExpensesProfit() {
       { header: 'Amount', key: 'amount', width: 14 },
       { header: 'Date', key: 'date', width: 14 },
       { header: 'Method', key: 'paymentMethod', width: 14 },
+      { header: 'Status', key: 'status', width: 12 },
       { header: 'Added By', key: 'addedBy', width: 18 },
       { header: 'Description', key: 'description', width: 28 },
     ]
-    const total = expenses.reduce((sum, x) => sum + Number(x.amount || 0), 0)
+    const activeRows = expenses.filter((x) => x.status !== 'Voided')
+    const total = activeRows.reduce((sum, x) => sum + Number(x.amount || 0), 0)
+    const scopeLabel = statusFilter === 'all' ? 'All Records (Active + Voided)' : statusFilter === 'voided' ? 'Voided Records Only' : 'Active Records Only'
     if (format === 'xlsx') {
       exportToExcel({
         filename: 'ksr-fiber-expense-report.xlsx',
         title: 'Expense Report',
-        subtitle: `Filter: ${filterCat || 'All Categories'} | ${filterFrom || 'All'} to ${filterTo || 'Present'}`,
+        subtitle: `Scope: ${scopeLabel} | Filter: ${filterCat || 'All Categories'} | ${filterFrom || 'All'} to ${filterTo || 'Present'}`,
         columns: cols,
         rows: expenses,
-        totalsRow: ['TOTAL', '', '', total, '', '', '', ''],
+        totalsRow: ['ACTIVE TOTAL', '', '', total, '', '', '', '', ''],
       })
     } else {
       exportToPdf({
         filename: 'ksr-fiber-expense-report.pdf',
         title: 'Expense Report',
-        subtitle: `Filter: ${filterCat || 'All Categories'} | ${filterFrom || 'All'} to ${filterTo || 'Present'}`,
+        subtitle: `Scope: ${scopeLabel} | Filter: ${filterCat || 'All Categories'} | ${filterFrom || 'All'} to ${filterTo || 'Present'}`,
         columns: cols,
         rows: expenses,
-        summaryLines: [`Total Recorded Expenses: Rs. ${total.toLocaleString('en-IN')}`],
+        summaryLines: [`Active Expenses Total (excluded voided): Rs. ${total.toLocaleString('en-IN')}`, `Scope: ${scopeLabel}`],
       })
     }
   }
@@ -362,18 +401,45 @@ export default function ExpensesProfit() {
         </Modal>
       )}
 
-      {deleteTarget && (
-        <Modal title="Confirm Delete Expense" onClose={() => setDeleteTarget(null)}>
+      {voidTarget && (
+        <Modal title="Void Expense (Preserves Record)" onClose={() => { if (!saving) { setVoidTarget(null); setVoidReason(''); } }}>
           <div className="mb-4 flex items-start gap-3 text-sm text-ink2">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-danger" />
-            <p>Delete expense <strong className="text-ink">{deleteTarget.title}</strong> ({inr(deleteTarget.amount)})?</p>
+            <p>Void <strong className="text-ink">{voidTarget.title}</strong> ({inr(voidTarget.amount)})? The original record will be preserved for audit/history and excluded from active totals.</p>
           </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn-outline" onClick={() => setDeleteTarget(null)}>Cancel</button>
-            <button type="button" className="btn-primary bg-danger hover:bg-danger/90" onClick={handleDelete} disabled={saving}>
-              {saving ? 'Deleting...' : 'Delete Expense'}
+          <Field label="Void Reason (required)" type="textarea" value={voidReason} onChange={(e) => { setVoidReason(e.target.value); setVoidKey('') }} placeholder="Reason for voiding this expense..." />
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="btn-outline" onClick={() => { setVoidTarget(null); setVoidReason('') }} disabled={saving}>Cancel</button>
+            <button type="button" className="btn-primary bg-danger hover:bg-danger/90" onClick={handleVoid} disabled={saving}>
+              {saving ? 'Voiding...' : 'Void Expense'}
             </button>
           </div>
+        </Modal>
+      )}
+
+      {historyTarget && (
+        <Modal title={`Expense History — ${historyTarget.expenseId}`} onClose={() => { setHistoryTarget(null); setHistoryRows([]) }}>
+          {historyLoading ? <p className="text-sm text-ink2">Loading history...</p> : historyRows.length === 0 ? (
+            <p className="text-sm text-ink2">No history entries recorded for this expense.</p>
+          ) : (
+            <div className="space-y-3">
+              {historyRows.slice().reverse().map((h) => (
+                <div key={h.historyId || h.timestamp} className="rounded border border-line p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-ink">{h.action}</div>
+                    <div className="text-ink2">{new Date(h.timestamp).toLocaleString()}</div>
+                  </div>
+                  <div className="mt-1 text-ink2">Actor: {h.actorName} ({h.actorRole})</div>
+                  {h.reason ? <div className="mt-1 text-ink2">Reason: {h.reason}</div> : null}
+                  {Array.isArray(h.changedFields) && h.changedFields.length > 0 ? <div className="mt-1 text-ink2">Changed: {h.changedFields.join(', ')}</div> : null}
+                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <div><div className="font-semibold text-ink2">Before</div><pre className="mt-1 whitespace-pre-wrap break-words rounded bg-canvas p-2">{JSON.stringify(h.before, null, 2)}</pre></div>
+                    <div><div className="font-semibold text-ink2">After</div><pre className="mt-1 whitespace-pre-wrap break-words rounded bg-canvas p-2">{JSON.stringify(h.after, null, 2)}</pre></div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Modal>
       )}
     </>

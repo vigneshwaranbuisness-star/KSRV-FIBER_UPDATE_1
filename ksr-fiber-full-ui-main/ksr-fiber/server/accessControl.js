@@ -1,4 +1,4 @@
-import { nextSequenceId } from './db.js'
+import { nextSequenceId } from './runtimeDb.js'
 
 export function getActiveAssignmentsForEmployee(db, employeeId) {
   return db.employeeClientAssignments.filter(

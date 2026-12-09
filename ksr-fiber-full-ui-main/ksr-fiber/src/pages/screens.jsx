@@ -987,28 +987,40 @@ export function CollectPayment() {
   const [refNo, setRefNo] = useState('')
   const [feedback, setFeedback] = useState(null)
   const [lastInv, setLastInv] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [submitKey, setSubmitKey] = useState('')
 
   const activeCrf = assignedClients.some((c) => c.crf === selectedCrf) ? selectedCrf : (assignedClients[0]?.crf || '')
   const currentClient = assignedClients.find((c) => c.crf === activeCrf)
+  useEffect(() => { setSubmitKey('') }, [activeCrf, plan, amount, method, refNo])
 
   const recordPayment = async () => {
+    if (submitting) return
     setFeedback(null)
     setLastInv('')
+    const idempotencyKey = submitKey || (globalThis.crypto?.randomUUID?.() || `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (!submitKey) setSubmitKey(idempotencyKey)
+    setSubmitting(true)
     try {
       const res = await apiFetch('/api/payments', {
         method: 'POST',
         body: { crf: activeCrf, plan, amount: Number(amount || currentClient?.due || 0), method, refNo },
+        idempotencyKey,
       })
       setAmount('')
       setRefNo('')
       setLastInv(res.payment?.inv || '')
+      setSubmitKey('')
       await refresh()
       setFeedback({
         type: 'success',
         text: `Payment recorded for ${currentClient?.name || activeCrf}. Digital Receipt ${res.payment?.receiptNumber || ''} generated.`,
       })
     } catch (err) {
+      // Keep same idempotency key for retry of the same logical operation.
       setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -1046,7 +1058,7 @@ export function CollectPayment() {
             <Field label="Payment Method" options={['Cash', 'UPI', 'QR']} value={method} onChange={(e) => setMethod(e.target.value)} />
             <Field label="UPI / Transaction Reference Number" value={refNo} onChange={(e) => setRefNo(e.target.value)} />
           </Grid></Section>
-          <div className="flex justify-end"><button className="btn-primary" onClick={recordPayment}>Record Payment</button></div>
+          <div className="flex justify-end"><button className="btn-primary" onClick={recordPayment} disabled={submitting}>{submitting ? 'Recording...' : 'Record Payment'}</button></div>
         </>
       )}
     </>
@@ -1057,19 +1069,30 @@ export function Verification() {
   const { data, loading, refresh } = useLiveResource(() => apiFetch('/api/admin/verifications'), [], 0)
   const [busyInv, setBusyInv] = useState('')
   const [feedback, setFeedback] = useState(null)
+  const [decisionKeys, setDecisionKeys] = useState({})
 
   const queue = data?.queue || []
   const hist = data?.history || []
 
   const decide = async (r, decision) => {
+    if (busyInv) return
     setBusyInv(r.inv)
     setFeedback(null)
+    const keyName = `${r.inv}:${decision}`
+    const idempotencyKey = decisionKeys[keyName] || (globalThis.crypto?.randomUUID?.() || `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (!decisionKeys[keyName]) setDecisionKeys((m) => ({ ...m, [keyName]: idempotencyKey }))
     try {
       const res = await apiFetch(`/api/admin/verifications/${encodeURIComponent(r.inv)}/decide`, {
         method: 'POST',
         body: { decision },
+        idempotencyKey,
       })
       await refresh()
+      setDecisionKeys((m) => {
+        const next = { ...m }
+        delete next[keyName]
+        return next
+      })
       setFeedback({
         type: 'success',
         text:
@@ -1078,6 +1101,7 @@ export function Verification() {
             : `Rejected ${r.inv}. No receipt was generated and amount is excluded from revenue.`,
       })
     } catch (err) {
+      // Keep same idempotency key for retry of the same logical decision.
       setFeedback({ type: 'error', text: err.message })
     } finally {
       setBusyInv('')
@@ -1330,8 +1354,8 @@ export function Reports() {
         if (format === 'xlsx') exportToExcel({ filename: 'ksr-fiber-employee-performance.xlsx', title: 'Employee Performance Report', columns: cols, rows })
         else exportToPdf({ filename: 'ksr-fiber-employee-performance.pdf', title: 'Employee Performance Report', columns: cols, rows })
       } else if (type === 'expenses') {
-        const expRes = await apiFetch('/api/admin/expenses')
-        const rows = expRes.expenses || []
+        const expRes = await apiFetch('/api/admin/expenses?status=active')
+        const rows = (expRes.expenses || []).filter((r) => r.status !== 'Voided')
         const cols = [
           { header: 'Expense ID', key: 'expenseId', width: 14 },
           { header: 'Title', key: 'title', width: 22 },
@@ -1339,11 +1363,12 @@ export function Reports() {
           { header: 'Amount', key: 'amount', width: 14 },
           { header: 'Date', key: 'date', width: 14 },
           { header: 'Method', key: 'paymentMethod', width: 14 },
+          { header: 'Status', key: 'status', width: 12 },
           { header: 'Added By', key: 'addedBy', width: 16 },
         ]
         const total = rows.reduce((s, r) => s + Number(r.amount || 0), 0)
-        if (format === 'xlsx') exportToExcel({ filename: 'ksr-fiber-expenses.xlsx', title: 'Expense Report', columns: cols, rows, totalsRow: ['TOTAL', '', '', total, '', '', ''] })
-        else exportToPdf({ filename: 'ksr-fiber-expenses.pdf', title: 'Expense Report', columns: cols, rows, summaryLines: [`Total Expenses: Rs. ${total.toLocaleString('en-IN')}`] })
+        if (format === 'xlsx') exportToExcel({ filename: 'ksr-fiber-expenses.xlsx', title: 'Expense Report (Active Only)', columns: cols, rows, totalsRow: ['TOTAL', '', '', total, '', '', '', ''] })
+        else exportToPdf({ filename: 'ksr-fiber-expenses.pdf', title: 'Expense Report (Active Only)', columns: cols, rows, summaryLines: [`Active Expenses Total (voided excluded): Rs. ${total.toLocaleString('en-IN')}`] })
       } else if (type === 'pnl') {
         const pnl = await apiFetch(`/api/admin/profit-loss?month=${encodeURIComponent(date.slice(0, 7))}`)
         const ps = pnl.summary
@@ -1837,24 +1862,36 @@ export function ClientDashboard() {
   const [amount, setAmount] = useState('')
   const [txnId, setTxnId] = useState('')
   const [feedback, setFeedback] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitKey, setSubmitKey] = useState('')
 
   const client = data?.client
   const payments = data?.payments || []
   const receipts = data?.receipts || []
+  useEffect(() => { setSubmitKey('') }, [amount, txnId])
 
   const submitPayment = async () => {
+    if (submitting) return
     setFeedback(null)
+    const idempotencyKey = submitKey || (globalThis.crypto?.randomUUID?.() || `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (!submitKey) setSubmitKey(idempotencyKey)
+    setSubmitting(true)
     try {
       const res = await apiFetch('/api/client/submit-payment', {
         method: 'POST',
         body: { amount: Number(amount || client?.due || 499), method: 'UPI', transactionId: txnId },
+        idempotencyKey,
       })
       setAmount('')
       setTxnId('')
+      setSubmitKey('')
       await refresh()
       setFeedback({ type: 'success', text: `Submitted ${res.payment?.inv} for Admin verification. Your digital receipt will be issued once verified.` })
     } catch (err) {
+      // Keep same idempotency key for retry of the same logical operation.
       setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setSubmitting(false)
     }
   }
 

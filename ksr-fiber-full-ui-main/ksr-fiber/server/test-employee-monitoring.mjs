@@ -88,7 +88,7 @@ test('Admin Employee Activity Monitoring, Online/Offline, Sessions, Controls, Al
   assert.equal(arunMon1.assignedCustomers, 1)
 
   // 2. Idle browser-open heartbeat (active: false) does NOT extend online status
-  mutateDb((live) => {
+  await mutateDb((live) => {
     const pastIso = new Date(Date.now() - 5 * 60 * 1000).toISOString()
     live.employeeSessions[0].lastActivityAt = pastIso
     live.employees.find((e) => e.id === 'EMP-001').lastSeenAt = pastIso

@@ -277,6 +277,7 @@ export function migrateDb(db) {
   }
 
   if (!Array.isArray(db.clientNotes)) db.clientNotes = []
+  if (!Array.isArray(db.idempotencyRecords)) db.idempotencyRecords = []
   const noteByCrf = new Map(db.clientNotes.map((n) => [n.crf, n]))
   const planPriceByName = new Map((db.plans || []).map((p) => [p.name, Number(p.price || 0)]))
 
@@ -356,6 +357,20 @@ export function migrateDb(db) {
   })
 
   if (!Array.isArray(db.expenses)) db.expenses = []
+  db.expenses = (db.expenses || []).map((e) => {
+    const expense = e && typeof e === 'object' ? { ...e } : {}
+    const status = expense.status === 'Voided' ? 'Voided' : 'Active'
+    const history = Array.isArray(expense.history) ? expense.history : []
+    return {
+      ...expense,
+      status,
+      history,
+      voidedAt: expense.voidedAt || null,
+      voidedBy: expense.voidedBy || null,
+      voidedByName: expense.voidedByName || null,
+      voidReason: typeof expense.voidReason === 'string' ? expense.voidReason : '',
+    }
+  })
   if (!Array.isArray(db.dueAdjustments)) db.dueAdjustments = []
   if (!Array.isArray(db.clientNotes)) db.clientNotes = []
   if (!Array.isArray(db.employeeSessions)) db.employeeSessions = []
@@ -401,7 +416,32 @@ export function migrateDb(db) {
  * One-time backup marker for password-security migration.
  * Does not invent passwords. Safe to call repeatedly.
  */
+// Per-db-path async serialization queue. Single-process safety: prevents concurrent
+// read-modify-write interleaving inside this Node process. Not a cross-process OS lock.
+const dbMutationQueues = new Map()
+
+function getDbQueueKey(dbPath = resolveDbPath()) {
+  return path.resolve(dbPath)
+}
+
+async function withDbMutationLock(dbPath, fn) {
+  const key = getDbQueueKey(dbPath)
+  const previous = dbMutationQueues.get(key) || Promise.resolve()
+  let release
+  const current = new Promise((resolve) => { release = resolve })
+  const tail = previous.then(() => current)
+  dbMutationQueues.set(key, tail)
+  await previous.catch(() => {})
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (dbMutationQueues.get(key) === tail) dbMutationQueues.delete(key)
+  }
+}
+
 export function ensurePasswordMigrationBackup(dbPath = resolveDbPath()) {
+  // Uses mutateDb so backup marker + metadata write are serialized with other mutations.
   ensureDb(dbPath)
   const markerPath = path.join(path.dirname(dbPath), '.password-migration-backed-up')
   if (fs.existsSync(markerPath)) return null
@@ -411,15 +451,15 @@ export function ensurePasswordMigrationBackup(dbPath = resolveDbPath()) {
     JSON.stringify({ backedUpAt: new Date().toISOString(), backupPath }, null, 2),
     'utf8'
   )
-  const db = readDb(dbPath)
-  db.authMeta = {
-    ...(db.authMeta || {}),
-    passwordMigrationVersion: 1,
-    passwordMigrationAt: new Date().toISOString(),
-    backupPath,
-  }
-  writeDb(db, dbPath)
-  return backupPath
+  return mutateDb((db) => {
+    db.authMeta = {
+      ...(db.authMeta || {}),
+      passwordMigrationVersion: 1,
+      passwordMigrationAt: new Date().toISOString(),
+      backupPath,
+    }
+    return backupPath
+  }, dbPath)
 }
 
 export function resolveDbPath(customPath) {
@@ -455,34 +495,52 @@ export function ensureDb(dbPath = resolveDbPath()) {
   return dbPath
 }
 
-export function readDb(dbPath = resolveDbPath()) {
+function readDbUnlocked(dbPath = resolveDbPath()) {
   ensureDb(dbPath)
   return migrateDb(JSON.parse(fs.readFileSync(dbPath, 'utf8')))
 }
 
-export function writeDb(data, dbPath = resolveDbPath()) {
+function writeDbUnlocked(data, dbPath = resolveDbPath()) {
   ensureDb(dbPath)
   const tmpPath = `${dbPath}.tmp`
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
   try {
     fs.renameSync(tmpPath, dbPath)
   } catch {
-    fs.writeFileSync(dbPath, JSON.stringify(data, null, 2), 'utf8')
-    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    try {
+      fs.writeFileSync(dbPath, JSON.stringify(data, null, 2), 'utf8')
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        try { fs.unlinkSync(tmpPath) } catch {}
+      }
+    }
   }
 }
 
-export function mutateDb(mutator, dbPath = resolveDbPath()) {
-  const db = readDb(dbPath)
-  const result = mutator(db)
-  writeDb(db, dbPath)
-  return result
+export function readDb(dbPath = resolveDbPath()) {
+  return readDbUnlocked(dbPath)
+}
+
+export async function writeDb(data, dbPath = resolveDbPath()) {
+  return withDbMutationLock(dbPath, async () => {
+    writeDbUnlocked(data, dbPath)
+  })
+}
+
+export async function mutateDb(mutator, dbPath = resolveDbPath()) {
+  return withDbMutationLock(dbPath, async () => {
+    const db = readDbUnlocked(dbPath)
+    const result = await mutator(db)
+    writeDbUnlocked(db, dbPath)
+    return result
+  })
 }
 
 export function nextSequenceId(items, field, prefix, width = 4) {
+  // Must be called inside mutateDb's serialized critical section for uniqueness.
   let max = 0
-  for (const item of items) {
-    const raw = String(item[field] || '')
+  for (const item of items || []) {
+    const raw = String(item?.[field] || '')
     const match = raw.match(/(\d+)$/)
     if (match) max = Math.max(max, Number(match[1]))
   }

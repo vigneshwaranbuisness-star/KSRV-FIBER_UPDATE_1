@@ -156,7 +156,16 @@ test('Daily Collection, Verification Receipts, Due Reminders, Employee Performan
   assert.equal(pnlRes.data.summary.monthlyNetOperatingBalance, -2)
 
   const expDel = await callApi(dbPath, { method: 'DELETE', url: `/api/admin/expenses/${expId}`, token: ownerToken })
-  assert.equal(expDel.status, 200)
+  assert.equal(expDel.status, 405)
+
+  const expVoid = await callApi(dbPath, { method: 'POST', url: `/api/admin/expenses/${expId}/void`, token: ownerToken, body: { reason: 'Test cleanup' } })
+  assert.equal(expVoid.status, 200)
+  assert.equal(expVoid.data.expense.status, 'Voided')
+
+  const pnlAfterVoid = await callApi(dbPath, { url: '/api/admin/profit-loss?month=2026-12', token: ownerToken })
+  assert.equal(pnlAfterVoid.status, 200)
+  assert.equal(pnlAfterVoid.data.summary.totalExpenses, 0)
+  assert.equal(pnlAfterVoid.data.summary.monthlyExpenses, 0)
 
   // 7. Automatic Due Reminder System: unconnected provider logs Failed (no fake delivery), and duplicate Sent prevented
   const updateRem = await callApi(dbPath, {

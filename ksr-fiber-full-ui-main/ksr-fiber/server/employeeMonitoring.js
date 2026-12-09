@@ -1,4 +1,4 @@
-import { nextSequenceId } from './db.js'
+import { nextSequenceId } from './runtimeDb.js'
 import { appendAuditLog, getAssignedClientIds } from './accessControl.js'
 import { getEmployeePerformanceReport, getVerifiedPayments } from './reports.js'
 
