@@ -147,6 +147,7 @@ export function Clients({ base = '/owner' }) {
           <option value="Active">Active</option>
           <option value="Inactive">Inactive</option>
           <option value="Suspended">Suspended</option>
+          {isOwner && <option value="Archived">Archived</option>}
         </select>
       </div>
       <Table rows={filteredRows} cols={[
@@ -395,8 +396,10 @@ export function ClientProfile() {
   const [noteDirty, setNoteDirty] = useState(false)
   const [noteSaving, setNoteSaving] = useState(false)
 
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiveReason, setArchiveReason] = useState('')
+  const [archiving, setArchiving] = useState(false)
+  const [restoring, setRestoring] = useState(false)
 
   useEffect(() => {
     if (data?.client && !noteDirty && user?.role === 'owner') {

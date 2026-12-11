@@ -140,6 +140,7 @@ import {
   filterPaymentsForUser,
   getAssignedClientIds,
   sanitizeClientFields,
+  isClientArchived,
   sanitizeEmployeeFields,
   syncEmployeeAssignments,
 } from './accessControl.js'
@@ -853,7 +854,14 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
   // Clients list (backend-enforced filtering)
   if (method === 'GET' && pathname === '/api/clients') {
-    sendJson(res, 200, { clients: filterClientsForUser(db, user) })
+    const view = String(url.searchParams.get('view') || '').trim().toLowerCase()
+    const includeArchived = view === 'all' || view === 'archived' || url.searchParams.get('includeArchived') === '1'
+    const archivedOnly = view === 'archived'
+    const result = filterClientsForUser(db, user, {
+      includeArchived: user.role === 'owner' && includeArchived,
+      archivedOnly: user.role === 'owner' && archivedOnly,
+    })
+    sendJson(res, 200, { clients: result })
     return true
   }
 
@@ -910,7 +918,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         stb: boxNumber,
         plan: planName,
         monthlyAmount,
-        status: String(body.status || 'Active'),
+        status: (['Active','Inactive','Suspended'].includes(String(body.status || 'Active')) ? String(body.status || 'Active') : 'Active'),
         due: dueVal,
         dueDate: String(body.dueDate || '2026-12-10'),
         credentialsVersion: 0,
@@ -995,6 +1003,15 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           `Blocked attempt to modify unassigned client ${crf}`
         )
         sendJson(res, 403, { error: 'Access denied: you do not have permission to modify this client.' })
+        return true
+      }
+      const targetClient = db.clients.find((c) => c.crf === crf)
+      if (!targetClient) {
+        sendJson(res, 404, { error: 'Client not found.' })
+        return true
+      }
+      if (isClientArchived(targetClient)) {
+        sendJson(res, 409, { error: 'Archived client is read-only. Restore the client before making changes.' })
         return true
       }
       if (
@@ -1087,35 +1104,160 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
     }
 
     if (method === 'DELETE') {
-      if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_DELETE', `Blocked attempt to delete client ${crf}`))) {
-        return true
+      sendJson(res, 405, { error: 'Client hard delete is disabled. Archive the client instead to preserve history.' })
+      return true
+    }
+  }
+
+  // Owner-only: Archive / Restore client (Phase 2C-5A)
+  const archiveMatch = pathname.match(/^\/api\/admin\/clients\/(.+)\/(archive|restore)$/)
+  if (archiveMatch && (method === 'POST')) {
+    if (!(await requireOwner(user, res, dbPath, 'UNAUTHORIZED_CLIENT_ARCHIVE_RESTORE', 'Only owner can archive or restore clients'))) return true
+    const crf = decodeURIComponent(archiveMatch[1])
+    const action = archiveMatch[2] // archive | restore
+    const scope = action === 'archive' ? 'clients.archive' : 'clients.restore'
+    const reason = String(body.reason || '').trim()
+    if (action === 'archive' && !reason) {
+      sendJson(res, 400, { error: 'Archive reason is required.' })
+      return true
+    }
+
+    const idem = getIdempotencyKey(req, body)
+    if (idem.error) {
+      sendJson(res, 400, { error: idem.error })
+      return true
+    }
+    const idemPayloadHash = idem.key
+      ? hashIdempotencyPayload({ scope, actorId: user.userId, crf, action, reason: action === 'archive' ? reason : '' })
+      : null
+
+    const result = await mutateDb((live) => {
+      if (idem.key) {
+        const existing = findIdempotencyRecord(live, { scope, actorId: user.userId, key: idem.key })
+        if (existing) {
+          if (existing.requestHash !== idemPayloadHash) {
+            return idempotencyErrorResult(409, 'Idempotency key has already been used with a different request payload.')
+          }
+          if (existing.status === 'completed') return buildIdempotencyReplay(existing)
+          return idempotencyErrorResult(409, 'A matching request is already being processed. Please retry.')
+        }
       }
-      const deleted = await mutateDb((live) => {
-        const idx = live.clients.findIndex((c) => c.crf === crf)
-        if (idx === -1) return false
-        const [removed] = live.clients.splice(idx, 1)
-        live.clientNotes = (live.clientNotes || []).filter((n) => n.crf !== crf)
-        live.employeeClientAssignments = live.employeeClientAssignments.map((a) =>
-          a.clientId === crf && a.status === 'Active'
-            ? { ...a, status: 'Revoked', updatedAt: new Date().toISOString(), assignedByAdminId: user.userId }
-            : a
-        )
+
+      const idx = (live.clients || []).findIndex((c) => c.crf === crf)
+      if (idx === -1) return { error: 'Client not found.', code: 404 }
+      const client = live.clients[idx]
+      const now = new Date().toISOString()
+
+      if (action === 'archive') {
+        if (isClientArchived(client)) {
+          const response = { code: 200, body: { ok: true, client: enrichClientRecord(live, client, user), alreadyArchived: true } }
+          if (idem.key) {
+            storeIdempotencyRecord(live, {
+              key: idem.key, scope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+              status: 'completed', resourceIds: { crf }, responseCode: response.code, responseBody: response.body,
+              createdAt: now, updatedAt: now,
+            })
+          }
+          return response
+        }
+        const prevStatus = ['Active', 'Inactive', 'Suspended'].includes(client.status) ? client.status : 'Active'
+        const revokedAssignments = []
+        live.employeeClientAssignments = (live.employeeClientAssignments || []).map((a) => {
+          if (a.clientId === crf && a.status === 'Active') {
+            revokedAssignments.push(a.assignmentId || a.employeeId)
+            return { ...a, status: 'Revoked', updatedAt: now, assignedByAdminId: user.userId }
+          }
+          return a
+        })
+        live.clients[idx] = {
+          ...client,
+          status: 'Archived',
+          previousStatusBeforeArchive: prevStatus,
+          archivedAt: now,
+          archivedBy: user.userId,
+          archivedByName: user.name,
+          archiveReason: reason.slice(0, 500),
+          restoredAt: client.restoredAt || null,
+          restoredBy: client.restoredBy || null,
+          restoredByName: client.restoredByName || null,
+        }
         appendAuditLog(live, {
-          action: 'DELETE_CLIENT',
+          action: 'ARCHIVE_CLIENT',
           actorId: user.userId,
           actorRole: user.role,
           actorName: user.name,
           employeeId: null,
           clientIds: [crf],
-          details: `Deleted client ${removed.name} (${crf})`,
+          details: `Archived client ${client.name || crf} (${crf}). Reason: ${reason.slice(0, 300)}. Revoked active assignments: ${revokedAssignments.length}.`,
           status: 'Allowed',
         })
-        return true
-      }, dbPath)
-      sendJson(res, deleted ? 200 : 404, deleted ? { ok: true } : { error: 'Client not found.' })
+        const response = { code: 200, body: { ok: true, client: enrichClientRecord(live, live.clients[idx], user), revokedAssignments: revokedAssignments.length } }
+        if (idem.key) {
+          storeIdempotencyRecord(live, {
+            key: idem.key, scope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+            status: 'completed', resourceIds: { crf }, responseCode: response.code, responseBody: response.body,
+            createdAt: now, updatedAt: now,
+          })
+        }
+        return response
+      }
+
+      // restore
+      if (!isClientArchived(client)) {
+        const response = { code: 200, body: { ok: true, client: enrichClientRecord(live, client, user), alreadyActive: true } }
+        if (idem.key) {
+          storeIdempotencyRecord(live, {
+            key: idem.key, scope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+            status: 'completed', resourceIds: { crf }, responseCode: response.code, responseBody: response.body,
+            createdAt: now, updatedAt: now,
+          })
+        }
+        return response
+      }
+      const prev = ['Active', 'Inactive', 'Suspended'].includes(client.previousStatusBeforeArchive)
+        ? client.previousStatusBeforeArchive
+        : 'Active'
+      live.clients[idx] = {
+        ...client,
+        status: prev,
+        previousStatusBeforeArchive: null,
+        archivedAt: client.archivedAt || null,
+        archivedBy: client.archivedBy || null,
+        archivedByName: client.archivedByName || null,
+        archiveReason: typeof client.archiveReason === 'string' ? client.archiveReason : '',
+        restoredAt: now,
+        restoredBy: user.userId,
+        restoredByName: user.name,
+      }
+      appendAuditLog(live, {
+        action: 'RESTORE_CLIENT',
+        actorId: user.userId,
+        actorRole: user.role,
+        actorName: user.name,
+        employeeId: null,
+        clientIds: [crf],
+        details: `Restored client ${client.name || crf} (${crf}) to status ${prev}. Assignments were not auto-reactivated.`,
+        status: 'Allowed',
+      })
+      const response = { code: 200, body: { ok: true, client: enrichClientRecord(live, live.clients[idx], user), restoredStatus: prev } }
+      if (idem.key) {
+        storeIdempotencyRecord(live, {
+          key: idem.key, scope, actorId: user.userId, actorRole: user.role, requestHash: idemPayloadHash,
+          status: 'completed', resourceIds: { crf }, responseCode: response.code, responseBody: response.body,
+          createdAt: now, updatedAt: now,
+        })
+      }
+      return response
+    }, dbPath)
+
+    if (result.replay) {
+      sendJson(res, result.code, result.body)
       return true
     }
+    sendJson(res, result.code || 200, result.error ? { error: result.error } : result.body)
+    return true
   }
+
 
   // Employees list & creation (Owner only)
   if (method === 'GET' && pathname === '/api/employees') {
@@ -1288,6 +1430,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
       const client = live.clients.find((c) => c.crf === crf)
       if (!client) return { error: 'Client not found.', code: 404 }
+      if (isClientArchived(client)) return { error: 'Client is archived. Restore the client before collecting payments.', code: 409 }
       const isoDate = String(body.isoDate || getTodayIso())
       const prevDue = Number(client.due || 0)
       const newBal = Math.max(0, prevDue - amount)
@@ -1415,6 +1558,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
 
       const client = live.clients.find((c) => c.crf === user.clientId)
       if (!client) return { error: 'Client not found.', code: 404 }
+      if (isClientArchived(client)) return { error: 'Client is archived. Contact admin to restore the account before submitting payment.', code: 409 }
       const isoDate = getTodayIso()
       const payment = {
         inv: nextSequenceId(live.payments, 'inv', 'INV-2026'),
@@ -1625,9 +1769,10 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       const activeClients = db.clients.filter((c) => c.status === 'Active').length
       const inactiveClients = db.clients.filter((c) => c.status === 'Inactive').length
       const suspendedClients = db.clients.filter((c) => c.status === 'Suspended').length
+      const archivedClients = db.clients.filter((c) => c.status === 'Archived').length
       const verifiedRevenue = getVerifiedPayments(db).reduce((s, p) => s + Number(p.paid || 0), 0)
-      const pendingDues = db.clients.reduce((s, c) => s + Number(c.due || 0), 0)
-      const pendingClientCount = db.clients.filter((c) => Number(c.due || 0) > 0).length
+      const pendingDues = db.clients.filter((c) => c.status !== 'Archived').reduce((s, c) => s + Number(c.due || 0), 0)
+      const pendingClientCount = db.clients.filter((c) => c.status !== 'Archived' && Number(c.due || 0) > 0).length
       const clientByCrf = new Map(db.clients.map((c) => [c.crf, c]))
       const internalNotes = (db.clientNotes || [])
         .filter((n) => String(n.description || '').trim())
@@ -1667,6 +1812,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
           activeClients,
           inactiveClients,
           suspendedClients,
+          archivedClients,
           pendingVerifications: pendingQueue.length,
           pendingAmount: pendingDues,
           pendingClientCount,
@@ -1732,8 +1878,13 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         }
         const nowIso = new Date().toISOString()
 
+        const decisionClient = live.clients.find((c) => c.crf === payment.crf)
+        if (decisionClient && isClientArchived(decisionClient)) {
+          return { error: 'Client is archived. Restore the client before approving or rejecting this pending verification.', code: 409 }
+        }
+
         if (decision === 'Approved') {
-          const client = live.clients.find((c) => c.crf === payment.crf)
+          const client = decisionClient
           if (client) {
             const newBal = Math.max(0, Number(client.due || 0) - Number(payment.paid || 0))
             client.due = newBal
@@ -2099,7 +2250,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
         sms: getChannelStatus(db, 'sms'),
         email: getChannelStatus(db, 'email'),
       }
-      const pendingClients = db.clients.filter((c) => Number(c.due || 0) > 0).map((c) => sanitizeClientFields(c))
+      const pendingClients = db.clients.filter((c) => c.status !== 'Archived' && Number(c.due || 0) > 0).map((c) => sanitizeClientFields(c))
       sendJson(res, 200, {
         settings: db.reminderSettings,
         channelsStatus,
@@ -2336,6 +2487,7 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       const result = await mutateDb((live) => {
         const client = live.clients.find((c) => c.crf === crf)
         if (!client) return { error: 'Client not found.', code: 404 }
+        if (isClientArchived(client)) return { error: 'Client is archived. Restore the client before adjusting due.', code: 409 }
         const previousDue = Number(client.due || 0)
         if (newDue === previousDue) {
           return { error: 'New due amount must be different from the current due amount.', code: 400 }
@@ -2424,6 +2576,15 @@ export async function handleApiRequest(req, res, { dbPath } = {}) {
       const crf = decodeURIComponent(adminDescMatch[1])
 
       if (method === 'PUT' || method === 'PATCH') {
+        const targetClientForDesc = db.clients.find((c) => c.crf === crf)
+        if (!targetClientForDesc) {
+          sendJson(res, 404, { error: 'Client not found.' })
+          return true
+        }
+        if (isClientArchived(targetClientForDesc)) {
+          sendJson(res, 409, { error: 'Archived client is read-only. Restore the client before updating the description.' })
+          return true
+        }
         if (typeof body.description !== 'string') {
           sendJson(res, 400, { error: 'Description must be text.' })
           return true

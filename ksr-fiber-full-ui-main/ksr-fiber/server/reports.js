@@ -77,9 +77,10 @@ export function getDailyCollectionReport(db, { date, from, to, mode = 'daily', e
   const periodTotals = sumByMethod(filteredVerified)
   const paidCustomerCrfs = new Set(filteredVerified.map((p) => p.crf))
 
-  // Pending customers (clients with due > 0) & unverified pending submissions
+  // Pending customers (clients with due > 0) & unverified pending submissions (exclude archived)
   const pendingClients = db.clients
     .filter((c) => {
+      if (c?.status === 'Archived') return false
       if (Number(c.due || 0) <= 0) return false
       if (employeeId && !getAssignedClientIds(db, employeeId).has(c.crf)) return false
       return true
@@ -160,7 +161,7 @@ export function getEmployeePerformanceReport(db, { from, to, employeeId = '', to
 
   const rows = targetEmployees.map((emp) => {
     const assignedIds = getAssignedClientIds(db, emp.id)
-    const assignedClients = db.clients.filter((c) => assignedIds.has(c.crf))
+    const assignedClients = db.clients.filter((c) => assignedIds.has(c.crf) && c?.status !== 'Archived')
     const empVerifiedAll = verified.filter((p) => p.collectedByEmployeeId === emp.id)
     const empVerifiedRange = empVerifiedAll.filter((p) => {
       if (from && p.isoDate < from) return false

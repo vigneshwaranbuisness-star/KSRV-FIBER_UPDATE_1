@@ -91,6 +91,10 @@ export async function runReminderSweep(db, { todayStr = getTodayIso(), triggered
   let skipped = 0
 
   for (const client of db.clients) {
+    if (client?.status === 'Archived') {
+      skipped += 1
+      continue
+    }
     if (Number(client.due || 0) <= 0) {
       skipped += 1
       continue

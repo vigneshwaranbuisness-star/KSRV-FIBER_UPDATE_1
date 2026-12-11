@@ -306,8 +306,23 @@ export function migrateDb(db) {
     delete clean.internalNotes
     delete clean.internalDescription
 
+    const validStatuses = new Set(['Active', 'Inactive', 'Suspended', 'Archived'])
+    const status = validStatuses.has(clean.status) ? clean.status : 'Active'
+    const prevStatus = ['Active', 'Inactive', 'Suspended'].includes(clean.previousStatusBeforeArchive)
+      ? clean.previousStatusBeforeArchive
+      : null
+
     return {
       ...clean,
+      status,
+      previousStatusBeforeArchive: status === 'Archived' ? prevStatus : null,
+      archivedAt: clean.archivedAt || null,
+      archivedBy: clean.archivedBy || null,
+      archivedByName: clean.archivedByName || null,
+      archiveReason: typeof clean.archiveReason === 'string' ? clean.archiveReason : '',
+      restoredAt: clean.restoredAt || null,
+      restoredBy: clean.restoredBy || null,
+      restoredByName: clean.restoredByName || null,
       dueDate: c.dueDate || defaultDueDates[c.crf] || '2026-12-10',
       email: c.email || '',
       address: c.address ?? '',

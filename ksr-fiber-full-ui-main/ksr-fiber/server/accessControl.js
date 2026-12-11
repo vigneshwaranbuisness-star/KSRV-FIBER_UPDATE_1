@@ -18,6 +18,14 @@ export function getAssignedEmployeeNamesForClient(db, clientId) {
     .filter(Boolean)
 }
 
+export function isClientArchived(client) {
+  return client?.status === 'Archived'
+}
+
+export function getClientStatusLabel(client) {
+  return client?.status || 'Active'
+}
+
 const SENSITIVE_AUTH_FIELDS = [
   'password',
   'passwordHash',
@@ -86,13 +94,28 @@ export function enrichClientRecord(db, client, user = null) {
     record.description = note?.description || ''
     record.descriptionUpdatedAt = note?.updatedAt || null
     record.descriptionUpdatedBy = note?.updatedByName || null
+    record.previousStatusBeforeArchive = client.previousStatusBeforeArchive ?? null
+    record.archivedAt = client.archivedAt || null
+    record.archivedBy = client.archivedBy || null
+    record.archivedByName = client.archivedByName || null
+    record.archiveReason = client.archiveReason || ''
+    record.restoredAt = client.restoredAt || null
+    record.restoredBy = client.restoredBy || null
+    record.restoredByName = client.restoredByName || null
   }
 
   return record
 }
 
-export function canAccessClient(db, user, clientId) {
+export function canAccessClient(db, user, clientId, { includeArchived = true } = {}) {
   if (!user || !clientId) return false
+  const client = (db.clients || []).find((c) => c.crf === clientId)
+  if (!client) return false
+  if (isClientArchived(client)) {
+    // Archived clients are owner/admin-readable only; never accessible to employee/client.
+    if (user.role !== 'owner') return false
+    return includeArchived
+  }
   if (user.role === 'owner') return true
   if (user.role === 'employee') {
     return getAssignedClientIds(db, user.employeeId).has(clientId)
@@ -103,17 +126,27 @@ export function canAccessClient(db, user, clientId) {
   return false
 }
 
-export function filterClientsForUser(db, user) {
+export function filterClientsForUser(db, user, { includeArchived = false, archivedOnly = false } = {}) {
   if (!user) return []
+  const matchesArchive = (c) => {
+    const archived = isClientArchived(c)
+    if (archivedOnly) return archived
+    if (includeArchived) return true
+    return !archived
+  }
   if (user.role === 'owner') {
-    return db.clients.map((c) => enrichClientRecord(db, c, user))
+    return db.clients.filter(matchesArchive).map((c) => enrichClientRecord(db, c, user))
   }
   if (user.role === 'employee') {
     const allowed = getAssignedClientIds(db, user.employeeId)
-    return db.clients.filter((c) => allowed.has(c.crf)).map((c) => enrichClientRecord(db, c, user))
+    return db.clients
+      .filter((c) => allowed.has(c.crf) && !isClientArchived(c))
+      .map((c) => enrichClientRecord(db, c, user))
   }
   if (user.role === 'client') {
-    return db.clients.filter((c) => c.crf === user.clientId).map((c) => enrichClientRecord(db, c, user))
+    return db.clients
+      .filter((c) => c.crf === user.clientId && !isClientArchived(c))
+      .map((c) => enrichClientRecord(db, c, user))
   }
   return []
 }
@@ -172,10 +205,14 @@ export function syncEmployeeAssignments(db, { employeeId, clientIds, adminUser, 
   if (!emp) return { error: 'Employee not found', code: 404 }
 
   const validClientIds = new Set(db.clients.map((c) => c.crf))
+  const archivedClientIds = new Set((db.clients || []).filter((c) => c?.status === 'Archived').map((c) => c.crf))
   const uniqueRequested = [...new Set((clientIds || []).map((id) => String(id).trim()).filter(Boolean))]
   for (const cid of uniqueRequested) {
     if (!validClientIds.has(cid)) {
       return { error: `Unknown client ID: ${cid}`, code: 400 }
+    }
+    if (archivedClientIds.has(cid)) {
+      return { error: `Client ${cid} is archived. Restore the client before assigning.`, code: 409 }
     }
   }
 
